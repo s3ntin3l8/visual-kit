@@ -39,7 +39,7 @@ make targets.
 npm ci
 npm run test:unit                       # fast, no browser
 docker build -t visual-kit:dev .        # the image
-docker run --rm --ipc=host -v "$PWD:/repo" -w /repo --entrypoint bash mcr.microsoft.com/playwright:v1.64.1-noble \
+docker run --rm --ipc=host -v "$PWD:/repo" -w /repo --entrypoint bash mcr.microsoft.com/playwright:v1.65.2-noble \
   -c "apt-get update -qq && apt-get install -y -qq ffmpeg fonts-noto-color-emoji && node --test test/e2e.test.mjs"
 ```
 
