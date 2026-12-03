@@ -171,7 +171,7 @@ describe("launcher: a check of the merge base itself", { timeout: 60_000 }, () =
     const res = run(r, ["check", "--base", "main"], { env: env(r) });
     assert.match(res.out, /its base render is the head/, res.out);
     assert.equal(captures(r), 1, log(r));
-    assert.match(log(r), /compare --base \/out\/base --head \/out\/head/);
+    assert.ok(existsSync(path.join(r.dir, "visual/.out/check/head/a.png")), "the base's shot is the head's");
   });
 
   test("a changed tracked file still renders the head", () => {
@@ -179,6 +179,7 @@ describe("launcher: a check of the merge base itself", { timeout: 60_000 }, () =
     writeFileSync(path.join(r.dir, "visual/scenes.json"), "{ }\n");
     const res = run(r, ["check", "--base", "main"], { env: env(r) });
     assert.doesNotMatch(res.out, /its base render is the head/);
+    assert.match(res.out, /the tree has changes \(visual\/scenes\.json\)/);
     assert.equal(captures(r), 2, log(r));
   });
 

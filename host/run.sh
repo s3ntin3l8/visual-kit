@@ -362,7 +362,18 @@ case "$MODE" in
     # A check of the merge base itself (a push to the default branch, run to fill the base cache) would render the same
     # tree twice. When HEAD is the merge base, nothing is changed or untracked, every scene rendered on the base and no
     # --repeat asks for a second capture, the base render is the head render.
-    if [ "$REPEAT" = 1 ] && [ -f "$CACHE/complete" ] && [ "$(git rev-parse HEAD)" = "$MERGE_BASE" ] && [ -z "$(git status --porcelain)" ]; then
+    SAME_TREE=0
+    if [ "$REPEAT" = 1 ] && [ -f "$CACHE/complete" ] && [ "$(git rev-parse HEAD)" = "$MERGE_BASE" ]; then
+      # An unreadable status counts as changed: only a tree known to be clean may skip its own render.
+      if ! STATUS=$(git status --porcelain); then
+        echo "visual-kit: HEAD is the merge base, but git status failed; capturing the working tree anyway" >&2
+      elif [ -n "$STATUS" ]; then
+        echo "visual-kit: HEAD is the merge base, but the tree has changes ($(printf '%s\n' "$STATUS" | head -3 | sed 's/^...//' | paste -sd, -)); capturing it"
+      else
+        SAME_TREE=1
+      fi
+    fi
+    if [ "$SAME_TREE" = 1 ]; then
       echo "visual-kit: the working tree is the merge base ($(git rev-parse --short "$MERGE_BASE")) with no changes; its base render is the head"
       cp -R "$CACHE/shots" "$OUT/head"
     else
