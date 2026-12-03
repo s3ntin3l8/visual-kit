@@ -185,11 +185,26 @@ instead, and GitHub's image diff does the reviewing:
 - Flag the scene `"baseline": true` (it needs the `check` tag). `make visual-baseline` renders only the flagged
   scenes with the `check` profile into `visual/baselines/` (the shots plus `metrics.json`, `provenance.json`, and
   the `.visual-kit` marker that lets the tool replace the folder); commit the result with the change that moved the page.
-- `make visual-check` still renders the merge base for everything, then, for every shot that has a committed
-  baseline, compares the working tree against that file (and its metrics) instead. The report marks those
-  entries `baseline`. A flagged scene without a baseline yet behaves like any other. A baseline whose scene was
-  not rendered in this run (a narrower `ROUTES`, a removed scene) is ignored, never reported as removed; run
-  `make visual-baseline` to drop it. A failed `visual-baseline` leaves the committed set untouched.
+- `make visual-check` renders the merge base for everything, and **the merge base decides every verdict**
+  (`result`, the pixel count, the health findings, `--fail-on-diff`, `--fail-on-health`): the report is about what
+  this change did. A shot that has a committed baseline is compared a second time, the working tree against the
+  committed file: its entry carries `baseline: true`, `baselineResult` (`same` or `changed`) and `baselinePixels`.
+  That gives four cases:
+
+  | `result` (vs merge base) | `baselineResult` | Meaning | In the report |
+  | --- | --- | --- | --- |
+  | `same` | `same` | untouched | nothing |
+  | `changed` | `changed` | this change moved a baselined page and has not regenerated it | row says "moves a committed baseline"; listed in `baselines.moved` |
+  | `changed` | `same` | this change moved it and already regenerated the baseline | row says "committed baseline already updated" |
+  | `same` | `changed` | the base branch's baseline was already out of date | no row; a "Not this change" notice; listed in `baselines.behind` |
+
+  Only when the merge base did not render a baselined shot (a scene that failed there, or an HTTP error) does the
+  committed file (and its metrics) stand in for the base: such an entry has `against: "baseline"`. A flagged scene
+  without a baseline yet behaves like any other. A baseline whose scene was not rendered in this run (a narrower
+  `ROUTES`, a removed scene) is ignored, never reported as removed; run `make visual-baseline` to drop it. A failed
+  `visual-baseline` leaves the committed set untouched.
+  Before 0.5.0 the committed file replaced the merge base for these shots, so a baseline that `main` had left
+  stale showed as a change in every pull request.
 - Baselines are only valid from the pinned image (its browser and fonts), and a bump of the image or of a
   viewport size changes them: regenerate and commit them in that PR. `provenance.json` records what rendered
   them (`runner`, the pinned `playwright`, and a hash of the `check` viewport table); when a check finds the
@@ -210,8 +225,8 @@ instead, and GitHub's image diff does the reviewing:
 `metricDelta` findings are listed in the report, but only `compare --fail-on-diff` (pixels, removed shots; exit 2)
 changes an exit code by default. `compare --fail-on-health` adds a second, independent gate that exits **3**:
 
-- It trips when any compared shot (against a committed baseline or the merge base, and a `new` shot against
-  nothing) has a console error the base did not have, or an axe rule of impact `serious` or `critical` with more
+- It trips when any compared shot (against the merge base, or the committed baseline standing in for it, and a
+  `new` shot against nothing) has a console error the base did not have, or an axe rule of impact `serious` or `critical` with more
   nodes than before. Pixel differences, fixed axe rules, minor/moderate axe rules and the other findings never trip it.
 - When both flags are given and both fail, the exit code is 2.
 - `summary.json` always carries `health`: `{ ok, console, axe, entries: [{ file, findings }] }`; `summary.md` and
@@ -288,6 +303,13 @@ after the report is written.
 
 A `check` (and an `audit`) also records per shot: axe violations (rule, impact, node count), console errors, horizontal
 overflow, controls cut off at the viewport edge (the first clipping ancestor decides: a horizontal scroller lets the user reach the control, an `overflow: hidden|clip` ancestor whose edge it passes swallows it even inside a scroller further up, which `overflow` alone cannot see; `aria-hidden`/`inert` controls are skipped), and controls without an accessible name (a select's option text and a textarea's initial value are not a name). The report shows what changed against the base.
+
+The report: `summary.json` keeps one entry per shot (`file`, `scene`, `vp`, `scheme`, `result`, `pixels`, and for a
+changed shot `region`, the bounding box of the differing pixels `{ x, y, width, height, share }` with `share` the
+box's percentage of the shot). `summary.md` has one row per scene: how many of its shots changed, then per viewport
+the pixel range, any size change and the union of the regions ("desktop: 3885–4132 px, area 1180×40 at 18,300 (2%
+of the shot)"), followed by findings (a finding every shot of the scene has is named once). `index.html` stays per
+shot, with the committed baseline next to base, head and diff when it differs.
 
 ## What personal-landing validates
 

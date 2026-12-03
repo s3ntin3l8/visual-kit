@@ -34,8 +34,36 @@ export function diffPngs(baseBuf, headBuf, { threshold = DEFAULT_THRESHOLD } = {
     pixels,
     resized: base.width !== head.width || base.height !== head.height,
     size: { base: [base.width, base.height], head: [head.width, head.height] },
+    region: pixels ? diffRegion(diff) : null,
     diff: pixels ? PNG.sync.write(diff) : null,
   };
+}
+
+/**
+ * The bounding box of the pixels pixelmatch marked as different (its diff colour, pure red; unchanged pixels are
+ * drawn grey and anti-aliasing yellow), as { x, y, width, height, share } where share is the box's part of the shot.
+ */
+export function diffRegion(diff) {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -1;
+  let maxY = -1;
+  const { width, height, data } = diff;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 4;
+      if (data[i] === 255 && data[i + 1] === 0 && data[i + 2] === 0) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (maxX < 0) return null;
+  const w = maxX - minX + 1;
+  const h = maxY - minY + 1;
+  return { x: minX, y: minY, width: w, height: h, share: Math.round((w * h * 1000) / (width * height)) / 10 };
 }
 
 /** What got worse (or better) between two metrics entries of the same shot. */
@@ -85,12 +113,17 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&l
  * Compares the shots of `headDir` against `baseDir` and writes a self-contained report to `outDir`:
  * index.html (base / head / diff side by side), summary.json and summary.md.
  *
- * `baselinesDir` (committed baselines, same file names and metrics.json) wins over `baseDir` for the shots it
- * has; those entries are marked `baseline`. A baseline whose shot was not rendered this time is not "removed":
- * baselines only overlay the base, they do not define it.
+ * The merge base decides every verdict (`result`, the pixels, the health findings): it is what this change did.
+ * `baselinesDir` (committed baselines, same file names and metrics.json) is a second comparison for the shots it
+ * has: those entries are marked `baseline: true` and carry `baselineResult` (the head against the committed file).
+ * A baselined shot whose result is `same` but whose `baselineResult` is `changed` means the committed baseline was
+ * already out of date on the base branch, which the report lists separately instead of blaming this change. Only
+ * when the base did not render a baselined shot does the baseline stand in for it (`against: "baseline"`).
+ * A baseline whose shot was not rendered this time is not "removed": baselines do not define the base.
  *
  * With baselines, `summary.baselines` says whether they are stale (see provenance.mjs); that is a notice in the
- * report, never a verdict. `cfg` (the repo's scenes.json) lets the viewport table take part in that comparison.
+ * report, never a verdict. `cfg` (the repo's scenes.json) lets the viewport table take part in that comparison, and
+ * groups the report's table by scene.
  *
  * Tolerance, most specific first: the `threshold` / `maxDiffPixels` arguments (the CLI flags), the shot's scene in `cfg`,
  * the top level of `cfg`, the defaults. An entry whose tolerance is not the default says which one applied.
@@ -99,18 +132,24 @@ export function compare({ baseDir, headDir, outDir, baselinesDir, cfg, threshold
   if (baselinesDir && !existsSync(baselinesDir)) throw new Error(`baselines folder ${baselinesDir} does not exist`);
   guardReplace(outDir);
   rmSync(outDir, { recursive: true, force: true });
-  for (const sub of ["base", "head", "diff"]) mkdirSync(path.join(outDir, sub), { recursive: true });
+  for (const sub of ["base", "head", "diff", "baseline"]) mkdirSync(path.join(outDir, sub), { recursive: true });
   writeFileSync(path.join(outDir, MARKER), "visual-kit output: this folder is replaced wholesale on every run\n");
 
   const baseFiles = pngs(baseDir);
   const headFiles = pngs(headDir);
   const baselineFiles = new Set(baselinesDir ? pngs(baselinesDir) : []);
   const baselineMetrics = baselinesDir ? readMetrics(baselinesDir) : {};
-  const baseMetrics = { ...readMetrics(baseDir), ...Object.fromEntries(Object.entries(baselineMetrics).filter(([f]) => baselineFiles.has(f))) };
+  const baseMetrics = readMetrics(baseDir);
   const headMetrics = readMetrics(headDir);
   const entries = [];
   const sceneOf = new Map();
-  for (const scene of cfg?.scenes ?? []) for (const v of variants(cfg, "check", scene)) sceneOf.set(v.file, scene);
+  const variantOf = new Map();
+  for (const scene of cfg?.scenes ?? []) {
+    for (const v of variants(cfg, "check", scene)) {
+      sceneOf.set(v.file, scene);
+      variantOf.set(v.file, { scene: scene.name, vp: v.vp, scheme: v.scheme });
+    }
+  }
   const toleranceOf = (file) => {
     const scene = sceneOf.get(file);
     return {
@@ -121,28 +160,56 @@ export function compare({ baseDir, headDir, outDir, baselinesDir, cfg, threshold
 
   for (const file of headFiles) {
     copyFileSync(path.join(headDir, file), path.join(outDir, "head", file));
-    const baseline = baselineFiles.has(file);
-    const fileBaseDir = baseline ? baselinesDir : baseDir;
-    const missingInBase = (!baseline && !baseFiles.includes(file)) || (baseMetrics[file]?.status >= 400 && !(headMetrics[file]?.status >= 400));
-    const health = metricDelta(missingInBase ? {} : baseMetrics[file], headMetrics[file]);
-    const gate = gateFindings(missingInBase ? {} : baseMetrics[file], headMetrics[file]);
-    if (missingInBase) {
+    const hasBaseline = baselineFiles.has(file);
+    // A base that answered with an HTTP error rendered an error page, not the route: nothing to compare against.
+    const inBase = baseFiles.includes(file) && !(baseMetrics[file]?.status >= 400 && !(headMetrics[file]?.status >= 400));
+    const against = inBase ? "base" : hasBaseline ? "baseline" : null;
+    const variant = variantOf.get(file) ?? parseFile(file);
+    if (!against) {
       // A new route is where a check matters most: its findings are the whole story, not a delta.
-      entries.push({ file, result: "new", pixels: 0, health, gate });
+      entries.push({ file, ...variant, result: "new", pixels: 0, health: metricDelta({}, headMetrics[file]), gate: gateFindings({}, headMetrics[file]) });
       continue;
     }
-    copyFileSync(path.join(fileBaseDir, file), path.join(outDir, "base", file));
+    const refDir = against === "base" ? baseDir : baselinesDir;
+    const refMetrics = against === "base" ? baseMetrics[file] : baselineMetrics[file];
+    copyFileSync(path.join(refDir, file), path.join(outDir, "base", file));
     const tol = toleranceOf(file);
-    const d = diffPngs(readFileSync(path.join(fileBaseDir, file)), readFileSync(path.join(headDir, file)), { threshold: tol.threshold });
+    const headBuf = readFileSync(path.join(headDir, file));
+    const d = diffPngs(readFileSync(path.join(refDir, file)), headBuf, { threshold: tol.threshold });
     const changed = d.pixels > tol.maxDiffPixels || d.resized;
     const custom = tol.maxDiffPixels !== DEFAULT_MAX_DIFF_PIXELS || tol.threshold !== DEFAULT_THRESHOLD;
     if (d.diff && changed) writeFileSync(path.join(outDir, "diff", file), d.diff);
-    entries.push({ file, result: changed ? "changed" : "same", pixels: d.pixels, resized: d.resized, size: d.size, health, gate, ...(baseline ? { baseline: true } : {}), ...(custom ? { tolerance: tol } : {}) });
+    const entry = {
+      file,
+      ...variant,
+      result: changed ? "changed" : "same",
+      pixels: d.pixels,
+      resized: d.resized,
+      size: d.size,
+      ...(changed && d.region ? { region: d.region } : {}),
+      health: metricDelta(refMetrics, headMetrics[file]),
+      gate: gateFindings(refMetrics, headMetrics[file]),
+      ...(custom ? { tolerance: tol } : {}),
+    };
+    if (hasBaseline) {
+      entry.baseline = true;
+      entry.against = against;
+      if (against === "base") {
+        const b = diffPngs(readFileSync(path.join(baselinesDir, file)), headBuf, { threshold: tol.threshold });
+        entry.baselineResult = b.pixels > tol.maxDiffPixels || b.resized ? "changed" : "same";
+        entry.baselinePixels = b.pixels;
+        if (entry.baselineResult === "changed") copyFileSync(path.join(baselinesDir, file), path.join(outDir, "baseline", file));
+      } else {
+        entry.baselineResult = entry.result;
+        entry.baselinePixels = entry.pixels;
+      }
+    }
+    entries.push(entry);
   }
   for (const file of baseFiles) {
     if (headFiles.includes(file)) continue;
     copyFileSync(path.join(baseDir, file), path.join(outDir, "base", file));
-    entries.push({ file, result: "removed", pixels: 0, health: [], gate: [] });
+    entries.push({ file, ...(variantOf.get(file) ?? parseFile(file)), result: "removed", pixels: 0, health: [], gate: [] });
   }
 
   const count = (r) => entries.filter((e) => e.result === r).length;
@@ -156,7 +223,12 @@ export function compare({ baseDir, headDir, outDir, baselinesDir, cfg, threshold
   const failing = entries.filter((e) => e.gate.length);
   const gated = (kind) => failing.reduce((n, e) => n + e.gate.filter((g) => g.kind === kind).length, 0);
   const verdict = { ok: failing.length === 0, console: gated("console"), axe: gated("axe"), entries: failing.map((e) => ({ file: e.file, findings: e.gate.map((g) => g.text) })) };
-  const summary = { total: entries.length, changed: count("changed"), new: count("new"), removed: count("removed"), same: count("same"), health: verdict, ...(baselinesDir ? { baselines: { stale: reasons.length > 0, reasons, unchecked } } : {}), entries };
+  // Shots this change moved that still differ from their committed baseline: the author has to regenerate them.
+  const moved = entries.filter((e) => e.baseline && e.result === "changed" && e.baselineResult === "changed").map((e) => e.file);
+  // Committed baselines the base branch had already left behind: not this change's doing.
+  const behind = entries.filter((e) => e.baseline && e.result === "same" && e.baselineResult === "changed").map((e) => e.file);
+  const baselines = baselinesDir ? { baselines: { stale: reasons.length > 0, reasons, unchecked, moved, behind } } : {};
+  const summary = { total: entries.length, changed: count("changed"), new: count("new"), removed: count("removed"), same: count("same"), health: verdict, ...baselines, entries };
   writeFileSync(path.join(outDir, "summary.json"), `${JSON.stringify(summary, null, 2)}\n`);
   writeFileSync(path.join(outDir, "summary.md"), markdown(summary));
   writeFileSync(path.join(outDir, "index.html"), html(summary));
@@ -170,33 +242,93 @@ function toleranceText(t) {
   return `tolerance: ${[t.maxDiffPixels !== DEFAULT_MAX_DIFF_PIXELS ? `${t.maxDiffPixels} px` : "", t.threshold !== DEFAULT_THRESHOLD ? `threshold ${t.threshold}` : ""].filter(Boolean).join(", ")}`;
 }
 
+/** `scene.vp.scheme.png` (the check profile's names) when `cfg` did not say which scene a file belongs to. */
+function parseFile(file) {
+  const m = /^(.+)\.([^.]+)\.([^.]+)\.png$/.exec(file);
+  return m ? { scene: m[1], vp: m[2], scheme: m[3] } : { scene: file.replace(/\.png$/, "") };
+}
+
+/** One box around several regions, as a share of the shot `size` ([width, height]). */
+function unionRegion(regions, size) {
+  const x = Math.min(...regions.map((r) => r.x));
+  const y = Math.min(...regions.map((r) => r.y));
+  const width = Math.max(...regions.map((r) => r.x + r.width)) - x;
+  const height = Math.max(...regions.map((r) => r.y + r.height)) - y;
+  return { x, y, width, height, share: Math.round((width * height * 1000) / (size[0] * size[1])) / 10 };
+}
+
+const regionText = (r) => `area ${r.width}×${r.height} at ${r.x},${r.y} (${r.share}% of the shot)`;
+const range = (ns) => (Math.min(...ns) === Math.max(...ns) ? `${ns[0]}` : `${Math.min(...ns)}–${Math.max(...ns)}`);
+
+/** The table cells of one scene's shots: what happened per result, then where, per viewport. */
+function sceneRow(scene, shots, all) {
+  const counts = {};
+  for (const e of shots) if (e.result !== "same") counts[e.result] = (counts[e.result] ?? 0) + 1;
+  const result = Object.entries(counts).map(([r, n]) => `${r} ${n} of ${all}`).join(", ") || "same";
+  const detail = [];
+  const byVp = new Map();
+  for (const e of shots.filter((e) => e.result === "changed")) byVp.set(e.vp ?? "", [...(byVp.get(e.vp ?? "") ?? []), e]);
+  for (const [vp, es] of byVp) {
+    const resized = es.filter((e) => e.resized);
+    const parts = [];
+    if (resized.length) parts.push([...new Set(resized.map((e) => `size ${e.size.base.join("×")} → ${e.size.head.join("×")}`))].join(", "));
+    parts.push(`${range(es.map((e) => e.pixels))} px`);
+    const regions = es.map((e) => e.region).filter(Boolean);
+    if (regions.length) parts.push(regionText(unionRegion(regions, es[0].size.head)));
+    detail.push(`${vp ? `${vp}: ` : ""}${parts.join(", ")}`);
+  }
+  if (shots.some((e) => e.baseline && e.result === "changed" && e.baselineResult === "changed")) detail.push("moves a committed baseline");
+  if (shots.some((e) => e.baseline && e.result === "changed" && e.baselineResult === "same")) detail.push("committed baseline already updated");
+  if (shots.some((e) => e.against === "baseline")) detail.push("the base did not render it: against the committed baseline");
+  const tol = shots.find((e) => e.tolerance)?.tolerance;
+  if (tol) detail.push(toleranceText(tol));
+  // A finding every shot has is said once; one only some shots have names them.
+  const findings = new Map();
+  for (const e of shots) for (const h of e.health) findings.set(h, [...(findings.get(h) ?? []), [e.vp, e.scheme].filter(Boolean).join(" ")]);
+  for (const [h, where] of findings) detail.push(where.length === all ? h : `${h} (${where.join(", ")})`);
+  return `| \`${scene}\` | ${result} | ${detail.map(cellText).join("<br>")} |`;
+}
+
 function markdown(s) {
   const lines = ["## Visual check", ""];
-  lines.push(`${s.total} shots compared: **${s.changed} changed**, ${s.new} new, ${s.removed} removed, ${s.same} identical.`, "");
+  const scenesOf = (es) => new Set(es.map((e) => e.scene)).size;
+  const changed = s.entries.filter((e) => e.result === "changed");
+  lines.push(`${s.total} shots (${scenesOf(s.entries)} scenes) compared: **${s.changed} changed**${s.changed ? ` in ${scenesOf(changed)} scene(s)` : ""}, ${s.new} new, ${s.removed} removed, ${s.same} identical.`, "");
   if (s.baselines?.unchecked?.length) lines.push(`> The committed baselines' ${s.baselines.unchecked.join(", ")} were not checked: \`compare\` ran without \`--config\`.`, "");
   if (s.baselines?.stale) lines.push(`> **The committed baselines look stale:** ${s.baselines.reasons.join("; ")}. Differences below may only be that; regenerate them with \`make visual-baseline\`.`, "");
   if (s.total > 0 && s.new === s.total) lines.push("> **Every shot is new: the base rendered nothing.** The comparison says nothing; look at the base capture above.", "");
   if (!s.health.ok) lines.push(`> **Health gate: ${s.health.entries.length} shot(s) with new findings** (${s.health.console} new console error(s), ${s.health.axe} new or increased serious/critical axe rule(s)): ${s.health.entries.map((e) => `\`${e.file}\``).join(", ")}. \`--fail-on-health\` fails on these.`, "");
   const interesting = s.entries.filter((e) => e.result !== "same" || e.health.length);
-  if (!interesting.length) return `${lines.join("\n")}Nothing changed.\n`;
-  lines.push("| Shot | Result | Detail |", "| --- | --- | --- |");
-  for (const e of interesting) {
-    const detail = [e.baseline ? "against the committed baseline" : "", e.result === "changed" ? (e.resized ? `size ${e.size.base.join("×")} → ${e.size.head.join("×")}` : `${e.pixels} px differ`) : "", e.tolerance ? toleranceText(e.tolerance) : "", ...e.health].filter(Boolean).map(cellText).join("<br>");
-    lines.push(`| \`${e.file}\` | ${e.result} | ${detail} |`);
+  if (interesting.length) {
+    lines.push("| Scene | Result | Where and what |", "| --- | --- | --- |");
+    const order = [...new Set(interesting.map((e) => e.scene))];
+    for (const scene of order) {
+      const all = s.entries.filter((e) => e.scene === scene);
+      lines.push(sceneRow(scene, all.filter((e) => e.result !== "same" || e.health.length), all.length));
+    }
+    lines.push("");
+  } else {
+    lines.push("Nothing changed.", "");
   }
-  return `${lines.join("\n")}\n`;
+  const behind = s.baselines?.behind ?? [];
+  if (behind.length) {
+    const scenes = [...new Set(s.entries.filter((e) => behind.includes(e.file)).map((e) => `\`${e.scene}\``))];
+    lines.push(`> **Not this change:** ${behind.length} shot(s) of ${scenes.join(", ")} differ from their committed baseline, but the base renders them the same way. The base branch's baselines were already out of date; regenerating them there (\`make visual-baseline\`) clears this.`, "");
+  }
+  return `${lines.join("\n").replace(/\n+$/, "")}\n`;
 }
 
 function html(s) {
   const cell = (dir, file, show) => (show ? `<a href="${dir}/${esc(file)}"><img loading="lazy" src="${dir}/${esc(file)}"></a>` : "<span>—</span>");
   const rows = s.entries
-    .filter((e) => e.result !== "same" || e.health.length)
+    .filter((e) => e.result !== "same" || e.health.length || e.baselineResult === "changed")
     .map(
-      (e) => `<section><h2>${esc(e.file)} <small>${e.result}${e.result === "changed" ? ` · ${e.pixels} px` : ""}${e.baseline ? " · baseline" : ""}${e.tolerance ? ` · ${esc(toleranceText(e.tolerance))}` : ""}</small></h2>
+      (e) => `<section><h2>${esc(e.file)} <small>${e.result}${e.result === "changed" ? ` · ${e.pixels} px` : ""}${e.region ? ` · ${esc(regionText(e.region))}` : ""}${e.baseline ? ` · baseline ${e.baselineResult === "changed" ? "differs" : "matches"}` : ""}${e.tolerance ? ` · ${esc(toleranceText(e.tolerance))}` : ""}</small></h2>
 ${e.health.length ? `<ul>${e.health.map((h) => `<li>${esc(h)}</li>`).join("")}</ul>` : ""}
 <div class="row"><figure><figcaption>base</figcaption>${cell("base", e.file, e.result !== "new")}</figure>
 <figure><figcaption>head</figcaption>${cell("head", e.file, e.result !== "removed")}</figure>
-<figure><figcaption>diff</figcaption>${cell("diff", e.file, e.result === "changed")}</figure></div></section>`,
+<figure><figcaption>diff</figcaption>${cell("diff", e.file, e.result === "changed")}</figure>${e.baseline && e.against === "base" && e.baselineResult === "changed" ? `
+<figure><figcaption>committed baseline</figcaption>${cell("baseline", e.file, true)}</figure>` : ""}</div></section>`,
     )
     .join("\n");
   return `<!doctype html><meta charset="utf-8"><title>Visual check</title>
