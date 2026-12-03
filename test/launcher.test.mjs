@@ -156,6 +156,8 @@ describe("launcher cache key", { timeout: 60_000 }, () => {
 
 describe("launcher cache key: the image", { timeout: 60_000 }, () => {
   test("a rebuild of the same image keeps the cached base, a different image does not", () => {
+    // The key shows as the cache folder the base capture is mounted at. The stub's capture writes no shot, so the
+    // launcher drops the empty base and a "reusing the cached base" line can never appear here: compare the folder.
     const r = repo("cache-key-image");
     const cacheFor = (extra) => {
       writeFileSync(r.log, "");

@@ -281,7 +281,7 @@ case "$MODE" in
     # What the image is, not which build of it: a repo's visual/Dockerfile is a one-line `FROM`, and every fresh
     # `docker build` of it gets a new image id (BuildKit's build metadata changes it) with the same layers and config.
     # Keyed on the id, a CI runner, which always builds fresh, would never find the base a previous run cached.
-    IMAGE_ID=$(docker image inspect --format '{{json .RootFS.Layers}}{{json .Config}}' "$IMAGE" | sha256) || die "cannot inspect $IMAGE"
+    IMAGE_KEY=$(docker image inspect --format '{{json .RootFS.Layers}}{{json .Config}}' "$IMAGE" | sha256) || die "cannot inspect $IMAGE"
     HOOKS="$(dirname "$CONFIG")/hooks.mjs"
     # What the base was built from but the key would not otherwise see: the listed files, as the working tree has them.
     KEY_FILES=""
@@ -300,7 +300,7 @@ case "$MODE" in
       done < <(git ls-files -z -co --exclude-standard -- ":(literal)$f")
     done
     set +f
-    KEY=$(printf '%s\n' "$MERGE_BASE" "$IMAGE_ID" "$ROUTES" "$(git hash-object "$CONFIG")" "$([ -f "$HOOKS" ] && git hash-object "$HOOKS")" "$([ -f "$HOST_HOOKS" ] && git hash-object "$HOST_HOOKS")" "${DEMO_NOW:-}" "$KEY_FILES" | sha256 | cut -c1-16)
+    KEY=$(printf '%s\n' "$MERGE_BASE" "$IMAGE_KEY" "$ROUTES" "$(git hash-object "$CONFIG")" "$([ -f "$HOOKS" ] && git hash-object "$HOOKS")" "$([ -f "$HOST_HOOKS" ] && git hash-object "$HOST_HOOKS")" "${DEMO_NOW:-}" "$KEY_FILES" | sha256 | cut -c1-16)
     CACHE_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/visual-kit/$(basename "$ROOT")-$(printf '%s' "$ROOT" | sha256 | cut -c1-8)"
     CACHE="$CACHE_ROOT/$KEY"
     mkdir -p "$CACHE_ROOT"
