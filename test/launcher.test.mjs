@@ -244,7 +244,11 @@ describe("launcher baseHarness", { timeout: 60_000 }, () => {
   test("without baseHarness the base is the merge base's tree, harness included", () => {
     const { r, env, seen } = setup("base-harness-off");
     run(r, ["check", "--base", "base"], { env: { ...env, STUB_BASE_HARNESS: "" } });
-    assert.deepEqual(seenBy(seen).split("\n").slice(0, 3), ["base", "base app", "cat: harness/new.txt: No such file or directory"]);
+    // The base demo's lines (it starts first). Only which lines, not their order: cat's error for the missing file and
+    // the next file's content go to one log through two streams, and coreutils builds differ in how they interleave.
+    const base = seenBy(seen).split("\n").slice(0, 4);
+    for (const line of ["base", "base app", "only in base"]) assert.ok(base.includes(line), `${line} in:\n${base.join("\n")}`);
+    assert.ok(base.some((l) => /harness\/new\.txt.*No such file/.test(l)), base.join("\n"));
   });
 
   test("a dependency link inside a listed path survives, and a path that matches nothing is called out", () => {
