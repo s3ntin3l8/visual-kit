@@ -154,6 +154,49 @@ describe("launcher cache key", { timeout: 60_000 }, () => {
   });
 });
 
+describe("launcher: a check of the merge base itself", { timeout: 60_000 }, () => {
+  const captures = (r) => log(r).split("\n").filter((l) => l.includes(" capture check ")).length;
+  // A clean tree: the launcher's own files (stub log, bin, cache) are ignored, as visual/.out is in a real repo.
+  const clean = (name) => {
+    const r = repo(name);
+    writeFileSync(path.join(r.dir, ".gitignore"), "bin/\ndocker.log*\ncache/\nvisual/.out/\n");
+    spawnSync("git", ["add", ".gitignore"], { cwd: r.dir });
+    spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "ignore"], { cwd: r.dir });
+    return r;
+  };
+  const env = (r, extra = {}) => ({ XDG_CACHE_HOME: path.join(r.dir, "cache"), STUB_WRITE_PNG: "1", ...extra });
+
+  test("renders once and uses the base render as the head", () => {
+    const r = clean("at-base-clean");
+    const res = run(r, ["check", "--base", "main"], { env: env(r) });
+    assert.match(res.out, /its base render is the head/, res.out);
+    assert.equal(captures(r), 1, log(r));
+    assert.match(log(r), /compare --base \/out\/base --head \/out\/head/);
+  });
+
+  test("a changed tracked file still renders the head", () => {
+    const r = clean("at-base-dirty");
+    writeFileSync(path.join(r.dir, "visual/scenes.json"), "{ }\n");
+    const res = run(r, ["check", "--base", "main"], { env: env(r) });
+    assert.doesNotMatch(res.out, /its base render is the head/);
+    assert.equal(captures(r), 2, log(r));
+  });
+
+  test("--repeat still captures the tree itself", () => {
+    const r = clean("at-base-repeat");
+    const res = run(r, ["check", "--base", "main", "--repeat", "2"], { env: env(r) });
+    assert.doesNotMatch(res.out, /its base render is the head/);
+    assert.equal(captures(r), 3, log(r));
+  });
+
+  test("a base where a scene failed is not reused as the head", () => {
+    const r = clean("at-base-failed");
+    const res = run(r, ["check", "--base", "main"], { env: env(r, { STUB_FAIL_CAPTURE: "shots" }) });
+    assert.doesNotMatch(res.out, /its base render is the head/, res.out);
+    assert.equal(captures(r), 2, log(r));
+  });
+});
+
 describe("launcher --repeat", { timeout: 60_000 }, () => {
   const headCaptures = (r) => log(r).split("\n").filter((l) => l.includes(" capture check ") && l.includes("/out/") && !l.includes("/shots")).length;
   const env = (r, extra = {}) => ({ XDG_CACHE_HOME: path.join(r.dir, "cache"), ...extra });
