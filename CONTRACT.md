@@ -126,6 +126,14 @@ Validated against [`schema/scenes.schema.json`](schema/scenes.schema.json) (`vis
   `index.html` and `summary.json` (`tolerance`). A resized shot is always `changed`. `validate` rejects negative or
   non-integer `maxDiffPixels` and a `threshold` outside 0–1.
 - **`hostTimeoutSec`**: how long `host()` waits for `host-hooks.sh` (1–600, default 30).
+- **`workers`** (1–8, default 1): how many shots render at once against the one demo, each in its own browser
+  context. With 1 every shot renders one after another in scene order, as before. With more, the stills of ordinary
+  scenes share the demo; **`serial: true`** scenes (whose steps change the demo's data, e.g. a save or a delete,
+  which a shot rendering at the same time would see) and every loop render afterwards, one at a time, in scene order.
+  The output never depends on the scheduling: files, `metrics.json` and failures keep scene order. Most of a shot's
+  time is waiting (navigation, settle hooks, the layout holding still), so 3–4 workers cut a check's capture time
+  about that much on a 4-core runner. Prove it first: `make visual-check REPEAT=2` with the new value must report no
+  determinism failure (a scene that reads shared demo state another scene's steps change needs `serial`).
 - **`cacheKeyFiles`**: a check caches its base capture by merge base, image, routes, `scenes.json`, `hooks.mjs`,
   `host-hooks.sh` and `DEMO_NOW`. The base runs against the working tree's `baseDeps`, so a dependency change there can change
   the base's rendering without touching any of those. List the lockfiles they were built from: their content
