@@ -278,7 +278,10 @@ case "$MODE" in
     OUT=$(realpath_m "${OUT:-visual/.out/check}")
     claim_dir "$OUT"
     MERGE_BASE=$(git merge-base HEAD "$BASE_REF") || die "no merge base with $BASE_REF (git fetch origin?)"
-    IMAGE_ID=$(docker image inspect --format '{{.Id}}' "$IMAGE")
+    # What the image is, not which build of it: a repo's visual/Dockerfile is a one-line `FROM`, and every fresh
+    # `docker build` of it gets a new image id (BuildKit's build metadata changes it) with the same layers and config.
+    # Keyed on the id, a CI runner, which always builds fresh, would never find the base a previous run cached.
+    IMAGE_ID=$(docker image inspect --format '{{json .RootFS.Layers}}{{json .Config}}' "$IMAGE" | sha256) || die "cannot inspect $IMAGE"
     HOOKS="$(dirname "$CONFIG")/hooks.mjs"
     # What the base was built from but the key would not otherwise see: the listed files, as the working tree has them.
     KEY_FILES=""

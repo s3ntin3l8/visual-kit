@@ -154,6 +154,25 @@ describe("launcher cache key", { timeout: 60_000 }, () => {
   });
 });
 
+describe("launcher cache key: the image", { timeout: 60_000 }, () => {
+  test("a rebuild of the same image keeps the cached base, a different image does not", () => {
+    const r = repo("cache-key-image");
+    const cacheFor = (extra) => {
+      writeFileSync(r.log, "");
+      run(r, ["check", "--base", "main"], { env: { XDG_CACHE_HOME: path.join(r.dir, "cache"), ...extra } });
+      return log(r).match(/-v (\S+\/cache\/visual-kit\/\S+):\/out/)?.[1];
+    };
+    const first = cacheFor({ STUB_IMAGE_ID: "sha256:build-one" });
+    assert.ok(first, log(r));
+    assert.equal(cacheFor({ STUB_IMAGE_ID: "sha256:build-two" }), first, "a fresh build of the same FROM: same key");
+    assert.notEqual(
+      cacheFor({ STUB_IMAGE_ID: "sha256:build-two", STUB_IMAGE_CONTENT: '["sha256:other-layer"]{}' }),
+      first,
+      "other layers: a new base",
+    );
+  });
+});
+
 describe("launcher --repeat", { timeout: 60_000 }, () => {
   const headCaptures = (r) => log(r).split("\n").filter((l) => l.includes(" capture check ") && l.includes("/out/") && !l.includes("/shots")).length;
   const env = (r, extra = {}) => ({ XDG_CACHE_HOME: path.join(r.dir, "cache"), ...extra });
