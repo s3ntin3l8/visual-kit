@@ -214,8 +214,11 @@ export async function capture({ cfg, profile: profileName, baseUrl, outDir, rout
 
   const shotTask = async ({ index, scene, variant }) => {
     const label = `${scene.name} (${variant.vp}, ${variant.scheme})`;
-    const context = await newContext(browser, cfg, variant);
+    let context;
     try {
+      // Inside the try: a context that cannot be created (the browser gone, memory) is this shot's failure, never one
+      // that rejects the whole pool and drops the shots already rendered.
+      context = await newContext(browser, cfg, variant);
       const { page, response, consoleErrors } = await openScene({ context, cfg, scene, variant, hooks, baseUrl });
       for (const step of scene.steps ?? []) await runStep(page, step);
       if (typeof scene.settle === "number") await page.waitForTimeout(scene.settle);
@@ -233,7 +236,7 @@ export async function capture({ cfg, profile: profileName, baseUrl, outDir, rout
       log(`  FAIL ${label}: ${String(err.message).split("\n")[0]}`);
       for (const line of failureDetail(err)) log(`       ${line.trim()}`);
     } finally {
-      await context.close();
+      await context?.close().catch(() => {});
     }
   };
   const loopTask = async ({ index, scene }) => {
@@ -249,7 +252,8 @@ export async function capture({ cfg, profile: profileName, baseUrl, outDir, rout
   const runTask = (t) => (t.loop ? loopTask(t) : shotTask(t));
 
   try {
-    const workers = Math.max(1, cfg.workers ?? 1);
+    // The schema's bounds, held here too for a caller that skipped loadConfig.
+    const workers = Math.min(8, Math.max(1, cfg.workers ?? 1));
     if (workers === 1) {
       for (const t of tasks) await runTask(t);
     } else {

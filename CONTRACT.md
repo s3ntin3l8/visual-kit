@@ -130,7 +130,10 @@ Validated against [`schema/scenes.schema.json`](schema/scenes.schema.json) (`vis
   context. With 1 every shot renders one after another in scene order, as before. With more, the stills of ordinary
   scenes share the demo; **`serial: true`** scenes (whose steps change the demo's data, e.g. a save or a delete,
   which a shot rendering at the same time would see) and every loop render afterwards, one at a time, in scene order.
-  The output never depends on the scheduling: files, `metrics.json` and failures keep scene order. Most of a shot's
+  The order of the output never depends on the scheduling: files, `metrics.json` and failures keep scene order.
+  The render order does change: `serial` scenes and loops move to the end, so a scene that reads state an earlier
+  `serial` scene wrote renders differently than with 1 worker, and `REPEAT=2` cannot catch that (both runs share the
+  order). Mark such a reader `serial` too, so it stays after its writer. Most of a shot's
   time is waiting (navigation, settle hooks, the layout holding still), so 3–4 workers cut a check's capture time
   about that much on a 4-core runner. Prove it first: `make visual-check REPEAT=2` with the new value must report no
   determinism failure (a scene that reads shared demo state another scene's steps change needs `serial`).

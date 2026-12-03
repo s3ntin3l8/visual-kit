@@ -58,6 +58,7 @@ describe("e2e", () => {
     assert.deepEqual(p.failures, []);
     assert.deepEqual(p.files, a.files, "files in scene order, whatever finished first");
     assert.deepEqual(Object.keys(p.metrics), Object.keys(a.metrics), "metrics.json in scene order");
+    assert.deepEqual(p.metrics, a.metrics, "and the same values (console errors, axe, overflow): the health verdict reads them");
     const s = compare({ baseDir: path.join(work, "serial-ref"), headDir: path.join(work, "parallel"), outDir: path.join(work, "parallel-report") });
     assert.equal(s.changed, 0, "the same pixels as one at a time");
     // The serial scene's four shots are the last four rendered.
