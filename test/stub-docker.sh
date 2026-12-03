@@ -8,7 +8,11 @@ case " $* " in
   *" env --config "*)
     printf "DEMO_START='%secho DEMO_READY; exec sleep 60'\nDEMO_URL='http://127.0.0.1:1'\nDEMO_READY='DEMO_READY'\nDEMO_TIMEOUT='5'\nBASE_DEPS='%s'\nCACHE_KEY_FILES='%s'\nBASE_HARNESS='%s'\n" "${STUB_DEMO_PREFIX-}" "${STUB_BASE_DEPS-}" "$STUB_KEY_FILES" "${STUB_BASE_HARNESS-}" ;;
   *" compare "*"--fail-on-unstable"*) exit "${STUB_UNSTABLE_RC:-0}" ;; # STUB_UNSTABLE_RC=4 plays a nondeterministic capture
-  "image inspect"*) echo sha256:stubimage ;;
+  # STUB_IMAGE_CONTENT plays the image's layers and config, STUB_IMAGE_ID its id (a rebuild changes only the id).
+  # The launcher no longer asks for `{{.Id}}`: this arm is reached only if it is changed back to keying on the id, and
+  # then it makes the "rebuild keeps the cached base" test fail. Keep it.
+  *" image inspect --format {{.Id}} "*) echo "${STUB_IMAGE_ID:-sha256:stubimage}" ;;
+  *" image inspect "*) echo "${STUB_IMAGE_CONTENT:-[\"sha256:layer\"]{}}" ;;
   *" capture "*)
     case "$*" in *"/out/${STUB_FAIL_CAPTURE:-no-such-dir}"*) exit 1 ;; esac # STUB_FAIL_CAPTURE=<dir under /out> makes that capture fail
     # STUB_WRITE_PNG=1: the capture leaves one shot in its --out folder, as a real one would.

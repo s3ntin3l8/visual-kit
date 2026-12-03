@@ -137,7 +137,7 @@ Validated against [`schema/scenes.schema.json`](schema/scenes.schema.json) (`vis
   time is waiting (navigation, settle hooks, the layout holding still), so 3–4 workers cut a check's capture time
   about that much on a 4-core runner. Prove it first: `make visual-check REPEAT=2` with the new value must report no
   determinism failure (a scene that reads shared demo state another scene's steps change needs `serial`).
-- **`cacheKeyFiles`**: a check caches its base capture by merge base, image, routes, `scenes.json`, `hooks.mjs`,
+- **`cacheKeyFiles`**: a check caches its base capture by merge base, image (its layers and config, so a fresh build of the same `FROM` still matches), routes, `scenes.json`, `hooks.mjs`,
   `host-hooks.sh` and `DEMO_NOW`. The base runs against the working tree's `baseDeps`, so a dependency change there can change
   the base's rendering without touching any of those. List the lockfiles they were built from: their content
   (as the working tree has it) joins the key, so editing one makes the next check recapture the base, and an
