@@ -50,6 +50,23 @@ describe("e2e", () => {
     assert.equal(b.metrics["home.desktop.dark.png"].unnamed, 1); // the icon button without a name
   });
 
+  test("workers: shots rendered in parallel equal one-at-a-time, in the same order, with serial scenes after", async () => {
+    const lines = [];
+    const parallel = { ...cfg, workers: 3, scenes: cfg.scenes.map((x, i) => (i === 0 ? { ...x, serial: true } : x)) };
+    const p = await capture({ cfg: parallel, profile: "check", baseUrl: "http://127.0.0.1:4173", outDir: path.join(work, "parallel"), log: (l) => lines.push(l) });
+    const a = await capture({ cfg, profile: "check", baseUrl: "http://127.0.0.1:4173", outDir: path.join(work, "serial-ref"), log() {} });
+    assert.deepEqual(p.failures, []);
+    assert.deepEqual(p.files, a.files, "files in scene order, whatever finished first");
+    assert.deepEqual(Object.keys(p.metrics), Object.keys(a.metrics), "metrics.json in scene order");
+    assert.deepEqual(p.metrics, a.metrics, "and the same values (console errors, axe, overflow): the health verdict reads them");
+    const s = compare({ baseDir: path.join(work, "serial-ref"), headDir: path.join(work, "parallel"), outDir: path.join(work, "parallel-report") });
+    assert.equal(s.changed, 0, "the same pixels as one at a time");
+    // The serial scene's four shots are the last four rendered.
+    const first = cfg.scenes[0].name;
+    const ok = lines.filter((l) => l.startsWith("  ok  "));
+    assert.ok(ok.slice(-4).every((l) => l.includes(`${first} (`)), ok.join("\n"));
+  });
+
   test("check: a known colour change is found, and only where it shows", async () => {
     await capture({ cfg, profile: "check", baseUrl: "http://127.0.0.1:4174", outDir: path.join(work, "c"), log() {} });
     const s = compare({ baseDir: path.join(work, "a"), headDir: path.join(work, "c"), outDir: path.join(work, "diff-report") });
