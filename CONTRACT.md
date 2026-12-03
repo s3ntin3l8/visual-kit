@@ -309,7 +309,7 @@ changed shot `region`, the bounding box of the differing pixels `{ x, y, width, 
 box's percentage of the shot). `summary.md` has one row per scene: how many of its shots changed, then per viewport
 the pixel range, any size change and the union of the regions ("desktop: 3885–4132 px, area 1180×40 at 18,300 (2%
 of the shot)"), followed by findings (a finding every shot of the scene has is named once). `index.html` stays per
-shot, with the committed baseline next to base, head and diff when it differs.
+shot, with the committed baseline and the head's diff against it (`baseline/`, `baseline-diff/`) next to base, head and diff when it differs, and a "Not this change" note on a shot whose baseline the base branch had already left behind. A baseline standing in for a base that did not render the shot is the base itself: it is never listed as moved or behind.
 
 ## What personal-landing validates
 

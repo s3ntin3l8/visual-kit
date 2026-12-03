@@ -132,7 +132,7 @@ export function compare({ baseDir, headDir, outDir, baselinesDir, cfg, threshold
   if (baselinesDir && !existsSync(baselinesDir)) throw new Error(`baselines folder ${baselinesDir} does not exist`);
   guardReplace(outDir);
   rmSync(outDir, { recursive: true, force: true });
-  for (const sub of ["base", "head", "diff", "baseline"]) mkdirSync(path.join(outDir, sub), { recursive: true });
+  for (const sub of ["base", "head", "diff", "baseline", "baseline-diff"]) mkdirSync(path.join(outDir, sub), { recursive: true });
   writeFileSync(path.join(outDir, MARKER), "visual-kit output: this folder is replaced wholesale on every run\n");
 
   const baseFiles = pngs(baseDir);
@@ -198,7 +198,10 @@ export function compare({ baseDir, headDir, outDir, baselinesDir, cfg, threshold
         const b = diffPngs(readFileSync(path.join(baselinesDir, file)), headBuf, { threshold: tol.threshold });
         entry.baselineResult = b.pixels > tol.maxDiffPixels || b.resized ? "changed" : "same";
         entry.baselinePixels = b.pixels;
-        if (entry.baselineResult === "changed") copyFileSync(path.join(baselinesDir, file), path.join(outDir, "baseline", file));
+        if (entry.baselineResult === "changed") {
+          copyFileSync(path.join(baselinesDir, file), path.join(outDir, "baseline", file));
+          if (b.diff) writeFileSync(path.join(outDir, "baseline-diff", file), b.diff);
+        }
       } else {
         entry.baselineResult = entry.result;
         entry.baselinePixels = entry.pixels;
@@ -224,9 +227,10 @@ export function compare({ baseDir, headDir, outDir, baselinesDir, cfg, threshold
   const gated = (kind) => failing.reduce((n, e) => n + e.gate.filter((g) => g.kind === kind).length, 0);
   const verdict = { ok: failing.length === 0, console: gated("console"), axe: gated("axe"), entries: failing.map((e) => ({ file: e.file, findings: e.gate.map((g) => g.text) })) };
   // Shots this change moved that still differ from their committed baseline: the author has to regenerate them.
-  const moved = entries.filter((e) => e.baseline && e.result === "changed" && e.baselineResult === "changed").map((e) => e.file);
+  // A stand-in (the base did not render the shot) has no second comparison: it can be neither moved nor behind.
+  const moved = entries.filter((e) => e.baseline && e.against === "base" && e.result === "changed" && e.baselineResult === "changed").map((e) => e.file);
   // Committed baselines the base branch had already left behind: not this change's doing.
-  const behind = entries.filter((e) => e.baseline && e.result === "same" && e.baselineResult === "changed").map((e) => e.file);
+  const behind = entries.filter((e) => e.baseline && e.against === "base" && e.result === "same" && e.baselineResult === "changed").map((e) => e.file);
   const baselines = baselinesDir ? { baselines: { stale: reasons.length > 0, reasons, unchecked, moved, behind } } : {};
   const summary = { total: entries.length, changed: count("changed"), new: count("new"), removed: count("removed"), same: count("same"), health: verdict, ...baselines, entries };
   writeFileSync(path.join(outDir, "summary.json"), `${JSON.stringify(summary, null, 2)}\n`);
@@ -274,11 +278,12 @@ function sceneRow(scene, shots, all) {
     if (resized.length) parts.push([...new Set(resized.map((e) => `size ${e.size.base.join("×")} → ${e.size.head.join("×")}`))].join(", "));
     parts.push(`${range(es.map((e) => e.pixels))} px`);
     const regions = es.map((e) => e.region).filter(Boolean);
-    if (regions.length) parts.push(regionText(unionRegion(regions, es[0].size.head)));
+    if (regions.length) parts.push(regionText(unionRegion(regions, [Math.max(es[0].size.base[0], es[0].size.head[0]), Math.max(es[0].size.base[1], es[0].size.head[1])])));
     detail.push(`${vp ? `${vp}: ` : ""}${parts.join(", ")}`);
   }
-  if (shots.some((e) => e.baseline && e.result === "changed" && e.baselineResult === "changed")) detail.push("moves a committed baseline");
-  if (shots.some((e) => e.baseline && e.result === "changed" && e.baselineResult === "same")) detail.push("committed baseline already updated");
+  const compared = shots.filter((e) => e.baseline && e.against === "base" && e.result === "changed");
+  if (compared.some((e) => e.baselineResult === "changed")) detail.push("moves a committed baseline");
+  if (compared.some((e) => e.baselineResult === "same")) detail.push("committed baseline already updated");
   if (shots.some((e) => e.against === "baseline")) detail.push("the base did not render it: against the committed baseline");
   const tol = shots.find((e) => e.tolerance)?.tolerance;
   if (tol) detail.push(toleranceText(tol));
@@ -295,7 +300,7 @@ function markdown(s) {
   const changed = s.entries.filter((e) => e.result === "changed");
   lines.push(`${s.total} shots (${scenesOf(s.entries)} scenes) compared: **${s.changed} changed**${s.changed ? ` in ${scenesOf(changed)} scene(s)` : ""}, ${s.new} new, ${s.removed} removed, ${s.same} identical.`, "");
   if (s.baselines?.unchecked?.length) lines.push(`> The committed baselines' ${s.baselines.unchecked.join(", ")} were not checked: \`compare\` ran without \`--config\`.`, "");
-  if (s.baselines?.stale) lines.push(`> **The committed baselines look stale:** ${s.baselines.reasons.join("; ")}. Differences below may only be that; regenerate them with \`make visual-baseline\`.`, "");
+  if (s.baselines?.stale) lines.push(`> **The committed baselines look stale:** ${s.baselines.reasons.join("; ")}. Verdicts below are against the merge base and are not affected; only the comparison with the committed files (the baseline column in the full report) may be, so regenerate them with \`make visual-baseline\`.`, "");
   if (s.total > 0 && s.new === s.total) lines.push("> **Every shot is new: the base rendered nothing.** The comparison says nothing; look at the base capture above.", "");
   if (!s.health.ok) lines.push(`> **Health gate: ${s.health.entries.length} shot(s) with new findings** (${s.health.console} new console error(s), ${s.health.axe} new or increased serious/critical axe rule(s)): ${s.health.entries.map((e) => `\`${e.file}\``).join(", ")}. \`--fail-on-health\` fails on these.`, "");
   const interesting = s.entries.filter((e) => e.result !== "same" || e.health.length);
@@ -328,7 +333,9 @@ ${e.health.length ? `<ul>${e.health.map((h) => `<li>${esc(h)}</li>`).join("")}</
 <div class="row"><figure><figcaption>base</figcaption>${cell("base", e.file, e.result !== "new")}</figure>
 <figure><figcaption>head</figcaption>${cell("head", e.file, e.result !== "removed")}</figure>
 <figure><figcaption>diff</figcaption>${cell("diff", e.file, e.result === "changed")}</figure>${e.baseline && e.against === "base" && e.baselineResult === "changed" ? `
-<figure><figcaption>committed baseline</figcaption>${cell("baseline", e.file, true)}</figure>` : ""}</div></section>`,
+<figure><figcaption>committed baseline</figcaption>${cell("baseline", e.file, true)}</figure>
+<figure><figcaption>head vs committed baseline</figcaption>${cell("baseline-diff", e.file, true)}</figure>` : ""}</div>${e.baseline && e.against === "base" && e.result === "same" && e.baselineResult === "changed" ? `
+<p class="stale">Not this change: the base renders this shot the same way, so the committed baseline was already out of date on the base branch.</p>` : ""}</section>`,
     )
     .join("\n");
   return `<!doctype html><meta charset="utf-8"><title>Visual check</title>
@@ -338,6 +345,6 @@ figcaption{color:#8a8f98;margin-bottom:4px}section{margin-bottom:40px}li{color:#
 <h1>Visual check</h1><p>${s.total} shots: ${s.changed} changed, ${s.new} new, ${s.removed} removed, ${s.same} identical.</p>
 ${s.baselines?.unchecked?.length ? `<p class="stale">The committed baselines' ${esc(s.baselines.unchecked.join(", "))} were not checked: <code>compare</code> ran without <code>--config</code>.</p>` : ""}
 ${s.health.ok ? "" : `<p class="stale"><b>Health gate:</b> ${esc(s.health.entries.length)} shot(s) with new console errors or serious/critical axe nodes: ${esc(s.health.entries.map((e) => e.file).join(", "))}.</p>`}
-${s.baselines?.stale ? `<p class="stale"><b>The committed baselines look stale:</b> ${esc(s.baselines.reasons.join("; "))}. Differences below may only be that; regenerate them with <code>make visual-baseline</code>.</p>` : ""}
+${s.baselines?.stale ? `<p class="stale"><b>The committed baselines look stale:</b> ${esc(s.baselines.reasons.join("; "))}. Verdicts below are against the merge base and are not affected; only the committed-baseline column may be, so regenerate them with <code>make visual-baseline</code>.</p>` : ""}
 ${rows || "<p>Nothing changed.</p>"}`;
 }

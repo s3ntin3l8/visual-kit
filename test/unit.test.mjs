@@ -366,6 +366,34 @@ test("compare: the merge base decides, the committed baseline is a second compar
   const html = readFileSync(path.join(dir, "r", "index.html"), "utf8");
   assert.match(html, /behind\.png <small>same · baseline differs/);
   assert.match(html, /committed baseline<\/figcaption>/);
+  assert.match(html, /head vs committed baseline<\/figcaption>/);
+  assert.match(html, /Not this change: the base renders this shot the same way/);
+  assert.ok(readdirSync(path.join(dir, "r", "baseline-diff")).includes("moved.png"), "the diff against the committed baseline is written");
+  assert.doesNotMatch(md, /\| `standin` \|/, "a stand-in that matches has no row");
+  assert.deepEqual(byFile["standin.png"].baselineResult, "same");
+});
+
+test("compare: a stand-in baseline that differs is not counted as moved or behind", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "vk-standin-"));
+  for (const side of ["base", "head", "baselines"]) mkdirSync(path.join(dir, side));
+  writeFileSync(path.join(dir, "head", "s.png"), PNG.sync.write(png(10, 10, [0, 0, 200, 255])));
+  writeFileSync(path.join(dir, "baselines", "s.png"), PNG.sync.write(png(10, 10, [200, 0, 0, 255])));
+  const s = compare({ baseDir: path.join(dir, "base"), headDir: path.join(dir, "head"), baselinesDir: path.join(dir, "baselines"), outDir: path.join(dir, "r") });
+  assert.deepEqual([s.entries[0].result, s.entries[0].against], ["changed", "baseline"]);
+  assert.deepEqual([s.baselines.moved, s.baselines.behind], [[], []]);
+  const md = readFileSync(path.join(dir, "r", "summary.md"), "utf8");
+  assert.doesNotMatch(md, /moves a committed baseline/);
+  assert.match(md, /the base did not render it/);
+});
+
+test("compare: a region's share is of the larger shot, never above 100%", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "vk-share-"));
+  for (const side of ["base", "head"]) mkdirSync(path.join(dir, side));
+  writeFileSync(path.join(dir, "base", "x.desktop.dark.png"), PNG.sync.write(png(100, 50, [255, 255, 255, 255])));
+  writeFileSync(path.join(dir, "head", "x.desktop.dark.png"), PNG.sync.write(png(100, 20, [255, 255, 255, 255])));
+  compare({ baseDir: path.join(dir, "base"), headDir: path.join(dir, "head"), outDir: path.join(dir, "r") });
+  const md = readFileSync(path.join(dir, "r", "summary.md"), "utf8");
+  assert.match(md, /area 100×30 at 0,20 \(60% of the shot\)/);
 });
 
 test("compare: a changed shot names its region, and the table folds a scene's variants into one row", () => {
