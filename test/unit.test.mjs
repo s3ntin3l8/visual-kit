@@ -394,6 +394,14 @@ test("compare: a region's share is of the larger shot, never above 100%", () => 
   compare({ baseDir: path.join(dir, "base"), headDir: path.join(dir, "head"), outDir: path.join(dir, "r") });
   const md = readFileSync(path.join(dir, "r", "summary.md"), "utf8");
   assert.match(md, /area 100×30 at 0,20 \(60% of the shot\)/);
+  // A second scheme that keeps its height and changes lower down: the union is still a share of the largest shot.
+  const light = png(100, 50, [255, 255, 255, 255]);
+  light.data.set([0, 0, 0, 255], (45 * 100 + 10) * 4);
+  writeFileSync(path.join(dir, "base", "x.desktop.light.png"), PNG.sync.write(png(100, 50, [255, 255, 255, 255])));
+  writeFileSync(path.join(dir, "head", "x.desktop.light.png"), PNG.sync.write(light));
+  compare({ baseDir: path.join(dir, "base"), headDir: path.join(dir, "head"), outDir: path.join(dir, "r2"), maxDiffPixels: 0 });
+  assert.match(readFileSync(path.join(dir, "r2", "summary.md"), "utf8"), /\((?:100|[1-9]?\d(?:\.\d)?)% of the shot\)/);
+  assert.doesNotMatch(readFileSync(path.join(dir, "r2", "summary.md"), "utf8"), /\(([1-9]\d{2,}|10[1-9]|1[1-9]\d)(\.\d)?% of the shot\)/);
 });
 
 test("compare: a changed shot names its region, and the table folds a scene's variants into one row", () => {

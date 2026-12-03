@@ -278,7 +278,10 @@ function sceneRow(scene, shots, all) {
     if (resized.length) parts.push([...new Set(resized.map((e) => `size ${e.size.base.join("×")} → ${e.size.head.join("×")}`))].join(", "));
     parts.push(`${range(es.map((e) => e.pixels))} px`);
     const regions = es.map((e) => e.region).filter(Boolean);
-    if (regions.length) parts.push(regionText(unionRegion(regions, [Math.max(es[0].size.base[0], es[0].size.head[0]), Math.max(es[0].size.base[1], es[0].size.head[1])])));
+    // The union spans every changed shot of this viewport, so its share is of the largest of them (each padded to
+    // the larger of its base and head, as its region was measured).
+    const span = (axis) => Math.max(...es.map((e) => Math.max(e.size.base[axis], e.size.head[axis])));
+    if (regions.length) parts.push(regionText(unionRegion(regions, [span(0), span(1)])));
     detail.push(`${vp ? `${vp}: ` : ""}${parts.join(", ")}`);
   }
   const compared = shots.filter((e) => e.baseline && e.against === "base" && e.result === "changed");
