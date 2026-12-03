@@ -247,8 +247,7 @@ describe("launcher baseHarness", { timeout: 60_000 }, () => {
     // The base demo's lines (it starts first). Only which lines, not their order: cat's error for the missing file and
     // the next file's content go to one log through two streams, and coreutils builds differ in how they interleave.
     const base = seenBy(seen).split("\n").slice(0, 4);
-    assert.deepEqual(base.slice(0, 2), ["base", "base app"]);
-    assert.ok(base.includes("only in base"), base.join("\n"));
+    for (const line of ["base", "base app", "only in base"]) assert.ok(base.includes(line), `${line} in:\n${base.join("\n")}`);
     assert.ok(base.some((l) => /harness\/new\.txt.*No such file/.test(l)), base.join("\n"));
   });
 
