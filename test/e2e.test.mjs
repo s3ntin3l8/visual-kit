@@ -50,6 +50,23 @@ describe("e2e", () => {
     assert.equal(b.metrics["home.desktop.dark.png"].unnamed, 1); // the icon button without a name
   });
 
+  test("workers: shots rendered in parallel equal one-at-a-time, in the same order, with serial scenes after", async () => {
+    const lines = [];
+    const parallel = { ...cfg, workers: 3, scenes: cfg.scenes.map((x, i) => (i === 0 ? { ...x, serial: true } : x)) };
+    const p = await capture({ cfg: parallel, profile: "check", baseUrl: "http://127.0.0.1:4173", outDir: path.join(work, "parallel"), log: (l) => lines.push(l) });
+    const a = await capture({ cfg, profile: "check", baseUrl: "http://127.0.0.1:4173", outDir: path.join(work, "serial-ref"), log() {} });
+    assert.deepEqual(p.failures, []);
+    assert.deepEqual(p.files, a.files, "files in scene order, whatever finished first");
+    assert.deepEqual(Object.keys(p.metrics), Object.keys(a.metrics), "metrics.json in scene order");
+    assert.deepEqual(p.metrics, a.metrics, "and the same values (console errors, axe, overflow): the health verdict reads them");
+    const s = compare({ baseDir: path.join(work, "serial-ref"), headDir: path.join(work, "parallel"), outDir: path.join(work, "parallel-report") });
+    assert.equal(s.changed, 0, "the same pixels as one at a time");
+    // The serial scene's four shots are the last four rendered.
+    const first = cfg.scenes[0].name;
+    const ok = lines.filter((l) => l.startsWith("  ok  "));
+    assert.ok(ok.slice(-4).every((l) => l.includes(`${first} (`)), ok.join("\n"));
+  });
+
   test("check: a known colour change is found, and only where it shows", async () => {
     await capture({ cfg, profile: "check", baseUrl: "http://127.0.0.1:4174", outDir: path.join(work, "c"), log() {} });
     const s = compare({ baseDir: path.join(work, "a"), headDir: path.join(work, "c"), outDir: path.join(work, "diff-report") });
@@ -71,7 +88,7 @@ describe("e2e", () => {
     const recorded = JSON.parse(original);
     assert.deepEqual(Object.keys(recorded).sort(), ["playwright", "runner", "viewports"]);
     const s = compare({ baseDir: path.join(work, "a"), headDir: path.join(work, "c"), baselinesDir: baselines, outDir: path.join(work, "baseline-report"), cfg });
-    assert.deepEqual(s.baselines, { stale: false, reasons: [], unchecked: [] }, "the set the same runner just rendered is not stale");
+    assert.deepEqual([s.baselines.stale, s.baselines.reasons, s.baselines.unchecked], [false, [], []], "the set the same runner just rendered is not stale");
     // A set rendered by another browser build or runner minor says so, and the verdicts stay what they were.
     writeFileSync(path.join(baselines, "provenance.json"), JSON.stringify({ ...recorded, runner: "9.9.0" }));
     const old = compare({ baseDir: path.join(work, "a"), headDir: path.join(work, "c"), baselinesDir: baselines, outDir: path.join(work, "baseline-stale-report"), cfg });
@@ -79,10 +96,11 @@ describe("e2e", () => {
     assert.equal(old.changed, s.changed);
     writeFileSync(path.join(baselines, "provenance.json"), original);
     const byFile = Object.fromEntries(s.entries.map((e) => [e.file, e]));
-    assert.equal(byFile["home.desktop.dark.png"].result, "same", "the head matches the baseline although it differs from the merge base");
-    assert.equal(byFile["home.desktop.dark.png"].baseline, true);
+    const home = byFile["home.desktop.dark.png"];
+    assert.deepEqual([home.result, home.baselineResult, home.baseline], ["changed", "same", true], "this change moved it (against the merge base) and its baseline already matches");
     assert.equal(byFile["settings.desktop.dark.png"].baseline, undefined, "unflagged scenes behave as before");
-    assert.ok(s.entries.filter((e) => /^(home|menu)\./.test(e.file)).every((e) => e.result === "same" && e.baseline), "every flagged shot matches its baseline");
+    assert.ok(s.entries.filter((e) => /^(home|menu)\./.test(e.file)).every((e) => e.baselineResult === "same" && e.baseline), "every flagged shot matches its baseline");
+    assert.deepEqual(s.baselines.moved, [], "nothing left for /update-baselines");
     // One flagged scene failing while the other renders must not replace the committed set with a partial one.
     const before = readdirSync(baselines).sort();
     const broken = { ...cfg, scenes: cfg.scenes.map((x) => (x.name === "home" ? { ...x, steps: [{ click: "#does-not-exist" }] } : x)) };

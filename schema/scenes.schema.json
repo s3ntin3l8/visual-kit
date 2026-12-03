@@ -34,6 +34,7 @@
       "items": { "type": "string", "pattern": "^(?![/-])(?!.*(^|/)\\.\\.(/|$))[^\\s*?\\[\\]]+$" },
       "description": "Repo paths (files or folders, e.g. scripts/demo) the base capture takes from the working tree instead of the merge base: the demo harness that renders both sides, so a PR that fixes it is not compared against its own bug. Only the rest of the tree (the app) comes from the merge base."
     },
+    "workers": { "type": "integer", "minimum": 1, "maximum": 8, "default": 1, "description": "How many shots render at once against the one demo (browser contexts). 1 renders them one after another, in scene order. With more, `serial` scenes and loops run afterwards, one at a time. Raise it only once `make visual-check REPEAT=2` shows no determinism failure with it." },
     "hostTimeoutSec": { "type": "integer", "minimum": 1, "maximum": 600, "default": 30, "description": "How long a hooks.mjs call to host(name, ...) waits for visual/host-hooks.sh to answer." },
     "clock": { "type": "string", "description": "Fixed browser time (Date.now / new Date). Pair it with the demo's own DEMO_NOW." },
     "maxDiffPixels": { "type": "integer", "minimum": 0, "default": 20, "description": "How many pixels may differ before a shot counts as changed in `check`. Top level for every scene; a scene's own value wins." },
@@ -121,7 +122,8 @@
         },
         "maxDiffPixels": { "type": "integer", "minimum": 0, "default": 20, "description": "How many pixels may differ before a shot counts as changed in `check`. Overrides the top-level value for this scene." },
         "threshold": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.1, "description": "Per-pixel colour tolerance of the comparison (pixelmatch, 0 strict to 1 lax). Overrides the top-level value for this scene." },
-        "baseline": { "type": "boolean", "default": false, "description": "Commit this scene's check shots in visual/baselines and compare against them instead of the merge base (needs the `check` tag)." },
+        "baseline": { "type": "boolean", "default": false, "description": "Commit this scene's check shots in visual/baselines (needs the `check` tag). A check still judges the change against the merge base and compares the committed shots separately, so it can say whether this change moved them and whether they are up to date." },
+        "serial": { "type": "boolean", "default": false, "description": "With `workers` above 1: render this scene's shots alone, after the others, in scene order. For a scene whose steps change the demo's data (a save, a delete), which a shot rendering at the same time would see." },
         "stills": { "type": "boolean", "default": true, "description": "false renders only the loop: needs `loop` and the `presentation` tag, and renders no stills for any viewport or scheme." },
         "loop": {
           "type": "object",

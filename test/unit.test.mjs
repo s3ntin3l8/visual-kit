@@ -325,50 +325,111 @@ test("config: hostTimeoutSec is a bounded integer", () => {
   assert.throws(() => loadConfig(config({ hostTimeoutSec: 0 })), /hostTimeoutSec/);
 });
 
-test("compare: a committed baseline stands in for the base, with its own metrics, and is never reported removed", () => {
+test("compare: the merge base decides, the committed baseline is a second comparison", () => {
   const dir = mkdtempSync(path.join(tmpdir(), "vk-baseline-"));
   for (const side of ["base", "head", "baselines"]) mkdirSync(path.join(dir, side));
   const write = (side, file, fill) => writeFileSync(path.join(dir, side, file), PNG.sync.write(png(10, 10, fill)));
   const red = [200, 0, 0, 255];
   const blue = [0, 0, 200, 255];
-  write("base", "flagged.png", red); // what the merge base rendered
-  write("baselines", "flagged.png", blue); // what the team committed
-  write("head", "flagged.png", blue);
-  write("base", "plain.png", red);
-  write("head", "plain.png", red);
+  // base, head, committed baseline: the four combinations of "this change moved it" and "the baseline matches".
+  write("base", "untouched.png", red); write("head", "untouched.png", red); write("baselines", "untouched.png", red);
+  write("base", "behind.png", red); write("head", "behind.png", red); write("baselines", "behind.png", blue);
+  write("base", "moved.png", red); write("head", "moved.png", blue); write("baselines", "moved.png", red);
+  write("base", "updated.png", red); write("head", "updated.png", blue); write("baselines", "updated.png", blue);
+  // The base did not render it: the baseline stands in.
+  write("head", "standin.png", blue); write("baselines", "standin.png", blue);
+  write("base", "plain.png", red); write("head", "plain.png", red);
   write("baselines", "gone.png", red); // a baseline whose scene was not rendered this time
-  writeFileSync(path.join(dir, "base", "metrics.json"), JSON.stringify({ "flagged.png": { status: 200, overflow: true } }));
-  writeFileSync(path.join(dir, "baselines", "metrics.json"), JSON.stringify({ "flagged.png": { status: 200, overflow: false } }));
-  writeFileSync(path.join(dir, "head", "metrics.json"), JSON.stringify({ "flagged.png": { status: 200, overflow: false } }));
+  writeFileSync(path.join(dir, "base", "metrics.json"), JSON.stringify({ "behind.png": { status: 200, overflow: false } }));
+  writeFileSync(path.join(dir, "baselines", "metrics.json"), JSON.stringify({ "behind.png": { status: 200, overflow: true } }));
+  writeFileSync(path.join(dir, "head", "metrics.json"), JSON.stringify({ "behind.png": { status: 200, overflow: false } }));
   const s = compare({ baseDir: path.join(dir, "base"), headDir: path.join(dir, "head"), baselinesDir: path.join(dir, "baselines"), outDir: path.join(dir, "r") });
   const byFile = Object.fromEntries(s.entries.map((e) => [e.file, e]));
-  assert.equal(byFile["flagged.png"].result, "same", "compared with the baseline, not the merge base");
-  assert.equal(byFile["flagged.png"].baseline, true);
-  assert.deepEqual(byFile["flagged.png"].health, [], "the baseline's metrics are the base (no overflow fixed)");
+  const view = (f) => [byFile[f].result, byFile[f].baselineResult, byFile[f].against];
+  assert.deepEqual(view("untouched.png"), ["same", "same", "base"]);
+  assert.deepEqual(view("behind.png"), ["same", "changed", "base"], "the baseline was out of date before this change");
+  assert.deepEqual(view("moved.png"), ["changed", "changed", "base"]);
+  assert.deepEqual(view("updated.png"), ["changed", "same", "base"], "the change regenerated its baseline");
+  assert.deepEqual(view("standin.png"), ["same", "same", "baseline"]);
+  assert.deepEqual(byFile["behind.png"].health, [], "the merge base's metrics, not the baseline's (no overflow fixed)");
   assert.equal(byFile["plain.png"].baseline, undefined);
   assert.equal(byFile["gone.png"], undefined);
   assert.equal(s.removed, 0);
-  // Without the baselines the same head differs from the merge base.
-  const without = compare({ baseDir: path.join(dir, "base"), headDir: path.join(dir, "head"), outDir: path.join(dir, "r2") });
-  assert.equal(without.entries.find((e) => e.file === "flagged.png").result, "changed");
+  assert.deepEqual(s.baselines.moved, ["moved.png"]);
+  assert.deepEqual(s.baselines.behind, ["behind.png"]);
+  assert.equal(s.changed, 2, "a stale baseline is not counted as this change's");
+  const md = readFileSync(path.join(dir, "r", "summary.md"), "utf8");
+  assert.match(md, /moves a committed baseline/);
+  assert.match(md, /committed baseline already updated/);
+  assert.match(md, /\*\*Not this change:\*\* 1 shot\(s\) of `behind` differ from their committed baseline/);
+  assert.doesNotMatch(md, /\| `behind` \|/, "no table row for a shot this change did not move");
+  const html = readFileSync(path.join(dir, "r", "index.html"), "utf8");
+  assert.match(html, /behind\.png <small>same · baseline differs/);
+  assert.match(html, /committed baseline<\/figcaption>/);
+  assert.match(html, /head vs committed baseline<\/figcaption>/);
+  assert.match(html, /Not this change: the base renders this shot the same way/);
+  assert.ok(readdirSync(path.join(dir, "r", "baseline-diff")).includes("moved.png"), "the diff against the committed baseline is written");
+  assert.doesNotMatch(md, /\| `standin` \|/, "a stand-in that matches has no row");
+  assert.deepEqual(byFile["standin.png"].baselineResult, "same");
+});
+
+test("compare: a stand-in baseline that differs is not counted as moved or behind", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "vk-standin-"));
+  for (const side of ["base", "head", "baselines"]) mkdirSync(path.join(dir, side));
+  writeFileSync(path.join(dir, "head", "s.png"), PNG.sync.write(png(10, 10, [0, 0, 200, 255])));
+  writeFileSync(path.join(dir, "baselines", "s.png"), PNG.sync.write(png(10, 10, [200, 0, 0, 255])));
+  const s = compare({ baseDir: path.join(dir, "base"), headDir: path.join(dir, "head"), baselinesDir: path.join(dir, "baselines"), outDir: path.join(dir, "r") });
+  assert.deepEqual([s.entries[0].result, s.entries[0].against], ["changed", "baseline"]);
+  assert.deepEqual([s.baselines.moved, s.baselines.behind], [[], []]);
+  const md = readFileSync(path.join(dir, "r", "summary.md"), "utf8");
+  assert.doesNotMatch(md, /moves a committed baseline/);
+  assert.match(md, /the base did not render it/);
+});
+
+test("compare: a region's share is of the larger shot, never above 100%", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "vk-share-"));
+  for (const side of ["base", "head"]) mkdirSync(path.join(dir, side));
+  writeFileSync(path.join(dir, "base", "x.desktop.dark.png"), PNG.sync.write(png(100, 50, [255, 255, 255, 255])));
+  writeFileSync(path.join(dir, "head", "x.desktop.dark.png"), PNG.sync.write(png(100, 20, [255, 255, 255, 255])));
+  compare({ baseDir: path.join(dir, "base"), headDir: path.join(dir, "head"), outDir: path.join(dir, "r") });
+  const md = readFileSync(path.join(dir, "r", "summary.md"), "utf8");
+  assert.match(md, /area 100×30 at 0,20 \(60% of the shot\)/);
+  // A second scheme that keeps its height and changes lower down: the union is still a share of the largest shot.
+  const light = png(100, 50, [255, 255, 255, 255]);
+  light.data.set([0, 0, 0, 255], (45 * 100 + 10) * 4);
+  writeFileSync(path.join(dir, "base", "x.desktop.light.png"), PNG.sync.write(png(100, 50, [255, 255, 255, 255])));
+  writeFileSync(path.join(dir, "head", "x.desktop.light.png"), PNG.sync.write(light));
+  compare({ baseDir: path.join(dir, "base"), headDir: path.join(dir, "head"), outDir: path.join(dir, "r2"), maxDiffPixels: 0 });
+  assert.match(readFileSync(path.join(dir, "r2", "summary.md"), "utf8"), /\((?:100|[1-9]?\d(?:\.\d)?)% of the shot\)/);
+  assert.doesNotMatch(readFileSync(path.join(dir, "r2", "summary.md"), "utf8"), /\(([1-9]\d{2,}|10[1-9]|1[1-9]\d)(\.\d)?% of the shot\)/);
+});
+
+test("compare: a changed shot names its region, and the table folds a scene's variants into one row", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "vk-region-"));
+  for (const side of ["base", "head"]) mkdirSync(path.join(dir, side));
+  const blank = png(100, 50, [255, 255, 255, 255]);
+  const marked = png(100, 50, [255, 255, 255, 255]);
+  for (let y = 10; y < 20; y++) for (let x = 30; x < 70; x++) marked.data.set([0, 0, 0, 255], (y * 100 + x) * 4);
+  for (const scheme of ["dark", "light"]) {
+    for (const vp of ["desktop", "phone"]) {
+      writeFileSync(path.join(dir, "base", `card.${vp}.${scheme}.png`), PNG.sync.write(blank));
+      writeFileSync(path.join(dir, "head", `card.${vp}.${scheme}.png`), PNG.sync.write(vp === "desktop" ? marked : blank));
+    }
+  }
+  const s = compare({ baseDir: path.join(dir, "base"), headDir: path.join(dir, "head"), outDir: path.join(dir, "r") });
+  const e = s.entries.find((x) => x.file === "card.desktop.dark.png");
+  assert.deepEqual(e.region, { x: 30, y: 10, width: 40, height: 10, share: 8 });
+  assert.equal(e.scene, "card");
+  const md = readFileSync(path.join(dir, "r", "summary.md"), "utf8");
+  assert.match(md, /4 shots \(1 scenes\) compared: \*\*2 changed\*\* in 1 scene\(s\)/);
+  assert.match(md, /\| `card` \| changed 2 of 4 \| desktop: 400 px, area 40×10 at 30,10 \(8% of the shot\) \|/);
+  assert.equal(md.match(/\| `card`/g).length, 1);
 });
 
 test("compare: a baselines folder that does not exist is an error, not an empty overlay", () => {
   const dir = mkdtempSync(path.join(tmpdir(), "vk-baseline-missing-"));
   for (const side of ["base", "head"]) mkdirSync(path.join(dir, side));
   assert.throws(() => compare({ baseDir: path.join(dir, "base"), headDir: path.join(dir, "head"), baselinesDir: path.join(dir, "nope"), outDir: path.join(dir, "r") }), /does not exist/);
-});
-
-test("compare: a changed shot against its baseline says so in the report", () => {
-  const dir = mkdtempSync(path.join(tmpdir(), "vk-baseline-md-"));
-  for (const side of ["base", "head", "baselines"]) mkdirSync(path.join(dir, side));
-  const write = (side, fill) => writeFileSync(path.join(dir, side, "a.png"), PNG.sync.write(png(10, 10, fill)));
-  write("base", [1, 1, 1, 255]);
-  write("baselines", [1, 1, 1, 255]);
-  write("head", [250, 250, 250, 255]);
-  compare({ baseDir: path.join(dir, "base"), headDir: path.join(dir, "head"), baselinesDir: path.join(dir, "baselines"), outDir: path.join(dir, "r") });
-  assert.match(readFileSync(path.join(dir, "r", "summary.md"), "utf8"), /against the committed baseline/);
-  assert.match(readFileSync(path.join(dir, "r", "index.html"), "utf8"), /· baseline/);
 });
 
 test("config: a baseline scene needs the check tag", () => {
@@ -404,7 +465,7 @@ test("compare: stale baselines are a notice in the report, never a verdict", () 
   // Matching provenance: no notice.
   writeFileSync(path.join(dir, "baselines", "provenance.json"), JSON.stringify(provenance.current(cfg)));
   const fresh = run("fresh");
-  assert.deepEqual(fresh.baselines, { stale: false, reasons: [], unchecked: [] });
+  assert.deepEqual(fresh.baselines, { stale: false, reasons: [], unchecked: [], moved: [], behind: [] });
   assert.doesNotMatch(readFileSync(path.join(dir, "fresh", "summary.md"), "utf8"), /stale/);
   // Another browser build: notice in all three outputs, same verdicts.
   writeFileSync(path.join(dir, "baselines", "provenance.json"), JSON.stringify({ ...provenance.current(cfg), playwright: "0.0.1" }));
@@ -424,11 +485,11 @@ test("compare: without a config the viewport table is reported unchecked, and an
   for (const side of ["base", "head", "baselines"]) writeFileSync(path.join(dir, side, "a.png"), PNG.sync.write(png(10, 10, [1, 1, 1, 255])));
   writeFileSync(path.join(dir, "baselines", "provenance.json"), JSON.stringify(provenance.current(loadConfig(config()))));
   const noConfig = compare({ baseDir: path.join(dir, "base"), headDir: path.join(dir, "head"), baselinesDir: path.join(dir, "baselines"), outDir: path.join(dir, "r1") });
-  assert.deepEqual(noConfig.baselines, { stale: false, reasons: [], unchecked: ["viewports"] });
+  assert.deepEqual(noConfig.baselines, { stale: false, reasons: [], unchecked: ["viewports"], moved: [], behind: [] });
   assert.match(readFileSync(path.join(dir, "r1", "summary.md"), "utf8"), /viewports were not checked/);
   assert.match(readFileSync(path.join(dir, "r1", "index.html"), "utf8"), /viewports were not checked/);
   const empty = compare({ baseDir: path.join(dir, "base"), headDir: path.join(dir, "head"), baselinesDir: path.join(dir, "empty"), outDir: path.join(dir, "r2") });
-  assert.deepEqual(empty.baselines, { stale: false, reasons: [], unchecked: [] });
+  assert.deepEqual(empty.baselines, { stale: false, reasons: [], unchecked: [], moved: [], behind: [] });
 });
 
 test("capture --baseline-only is refused off the check profile", async () => {

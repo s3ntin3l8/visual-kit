@@ -199,55 +199,87 @@ export async function capture({ cfg, profile: profileName, baseUrl, outDir, rout
   mkdirSync(stage, { recursive: true });
 
   const browser = await chromium.launch();
-  const metrics = {};
-  const files = [];
-  const failures = [];
+  // Every result is keyed by its task's place in the scene list, then put back in that order: with `workers` the
+  // shots finish in any order, and files, metrics.json and failures must not depend on it.
+  const done = new Map();
+  const tasks = [];
+  for (const scene of scenes) {
+    const todo = variants(cfg, profileName, scene);
+    if (!todo.length && !(profile.loops && scene.loop)) {
+      log(scene.stills === false ? `  skip ${scene.name}: a loop-only scene, and the ${profileName} profile records no loops` : `  skip ${scene.name}: none of its viewports/schemes belong to the ${profileName} profile`);
+    }
+    for (const variant of todo) tasks.push({ index: tasks.length, scene, variant });
+    if (profile.loops && scene.loop) tasks.push({ index: tasks.length, scene, loop: true });
+  }
+
+  const shotTask = async ({ index, scene, variant }) => {
+    const label = `${scene.name} (${variant.vp}, ${variant.scheme})`;
+    let context;
+    try {
+      // Inside the try: a context that cannot be created (the browser gone, memory) is this shot's failure, never one
+      // that rejects the whole pool and drops the shots already rendered.
+      context = await newContext(browser, cfg, variant);
+      const { page, response, consoleErrors } = await openScene({ context, cfg, scene, variant, hooks, baseUrl });
+      for (const step of scene.steps ?? []) await runStep(page, step);
+      if (typeof scene.settle === "number") await page.waitForTimeout(scene.settle);
+      else if (scene.settle) await page.waitForSelector(scene.settle, { state: "visible" });
+      if (scene.steps?.length || scene.settle !== undefined) await settlePage(page, scene, hooks);
+      // Measured before the shot: a spotlight overlay or injected CSS is decoration, not the page.
+      const measured = profileName === "check" || profileName === "audit" ? { status: response?.status() ?? 0, ...(await pageMetrics(page)), console: consoleErrors } : null;
+      await shoot(page, scene, variant, profile.fullPage, cfg, path.join(stage, variant.file));
+      done.set(index, { files: [variant.file], metrics: measured && { [variant.file]: measured } });
+      log(`  ok  ${label}`);
+    } catch (err) {
+      // A shot without its metrics would read as "no violations before" in the report: drop it.
+      rmSync(path.join(stage, variant.file), { force: true });
+      done.set(index, { failure: `${label}: ${String(err.message).split("\n")[0]}` });
+      log(`  FAIL ${label}: ${String(err.message).split("\n")[0]}`);
+      for (const line of failureDetail(err)) log(`       ${line.trim()}`);
+    } finally {
+      await context?.close().catch(() => {});
+    }
+  };
+  const loopTask = async ({ index, scene }) => {
+    try {
+      const made = await recordLoop({ browser, cfg, scene, profile, profileName, baseUrl, hooks, openScene, newContext, runStep, outDir: stage, log });
+      done.set(index, { files: made });
+    } catch (err) {
+      done.set(index, { failure: `${scene.name} loop: ${String(err.message).split("\n")[0]}` });
+      log(`  FAIL ${scene.name} loop: ${String(err.message).split("\n")[0]}`);
+      for (const line of failureDetail(err)) log(`       ${line.trim()}`);
+    }
+  };
+  const runTask = (t) => (t.loop ? loopTask(t) : shotTask(t));
+
   try {
-    for (const scene of scenes) {
-      const todo = variants(cfg, profileName, scene);
-      if (!todo.length && !(profile.loops && scene.loop)) {
-        log(scene.stills === false ? `  skip ${scene.name}: a loop-only scene, and the ${profileName} profile records no loops` : `  skip ${scene.name}: none of its viewports/schemes belong to the ${profileName} profile`);
-      }
-      for (const variant of todo) {
-        const label = `${scene.name} (${variant.vp}, ${variant.scheme})`;
-        const context = await newContext(browser, cfg, variant);
-        try {
-          const { page, response, consoleErrors } = await openScene({ context, cfg, scene, variant, hooks, baseUrl });
-          for (const step of scene.steps ?? []) await runStep(page, step);
-          if (typeof scene.settle === "number") await page.waitForTimeout(scene.settle);
-          else if (scene.settle) await page.waitForSelector(scene.settle, { state: "visible" });
-          if (scene.steps?.length || scene.settle !== undefined) await settlePage(page, scene, hooks);
-          // Measured before the shot: a spotlight overlay or injected CSS is decoration, not the page.
-          if (profileName === "check" || profileName === "audit") {
-            metrics[variant.file] = { status: response?.status() ?? 0, ...(await pageMetrics(page)), console: consoleErrors };
-          }
-          await shoot(page, scene, variant, profile.fullPage, cfg, path.join(stage, variant.file));
-          files.push(variant.file);
-          log(`  ok  ${label}`);
-        } catch (err) {
-          // A shot without its metrics would read as "no violations before" in the report: drop it.
-          rmSync(path.join(stage, variant.file), { force: true });
-          delete metrics[variant.file];
-          failures.push(`${label}: ${String(err.message).split("\n")[0]}`);
-          log(`  FAIL ${label}: ${String(err.message).split("\n")[0]}`);
-          for (const line of failureDetail(err)) log(`       ${line.trim()}`);
-        } finally {
-          await context.close();
-        }
-      }
-      if (profile.loops && scene.loop) {
-        try {
-          const made = await recordLoop({ browser, cfg, scene, profile, profileName, baseUrl, hooks, openScene, newContext, runStep, outDir: stage, log });
-          files.push(...made);
-        } catch (err) {
-          failures.push(`${scene.name} loop: ${String(err.message).split("\n")[0]}`);
-          log(`  FAIL ${scene.name} loop: ${String(err.message).split("\n")[0]}`);
-          for (const line of failureDetail(err)) log(`       ${line.trim()}`);
-        }
-      }
+    // The schema's bounds, held here too for a caller that skipped loadConfig.
+    const workers = Math.min(8, Math.max(1, cfg.workers ?? 1));
+    if (workers === 1) {
+      for (const t of tasks) await runTask(t);
+    } else {
+      // Stills of ordinary scenes share the demo `workers` at a time. A `serial` scene (its steps write to the demo)
+      // and every loop (a recording, timed) run afterwards, one at a time, in scene order.
+      const alone = (t) => t.loop || t.scene.serial;
+      const together = tasks.filter((t) => !alone(t));
+      let next = 0;
+      const worker = async () => {
+        while (next < together.length) await runTask(together[next++]);
+      };
+      await Promise.all(Array.from({ length: Math.min(workers, together.length) }, worker));
+      for (const t of tasks.filter(alone)) await runTask(t);
     }
   } finally {
     await browser.close();
+  }
+  const metrics = {};
+  const files = [];
+  const failures = [];
+  for (const t of tasks) {
+    const r = done.get(t.index);
+    if (!r) continue;
+    if (r.failure) failures.push(r.failure);
+    files.push(...(r.files ?? []));
+    Object.assign(metrics, r.metrics ?? {});
   }
 
   if (Object.keys(metrics).length) writeFileSync(path.join(stage, "metrics.json"), `${JSON.stringify(metrics, null, 2)}\n`);
