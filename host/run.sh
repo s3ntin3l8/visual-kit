@@ -370,8 +370,8 @@ case "$MODE" in
     fi
     rm -rf "$OUT/base"
     if [ -d "$CACHE/shots" ]; then cp -R "$CACHE/shots" "$OUT/base"; else mkdir -p "$OUT/base"; fi
-    # Committed baselines (visual/baselines) stand in for the merge base on the scenes that have one; the config
-    # lets the report tell whether they were rendered with today's viewport table.
+    # Committed baselines (visual/baselines) are a second comparison for the scenes that have one (the merge base still
+    # decides the verdict); the config lets the report tell whether they were rendered with today's viewport table.
     # The config also carries the pixel tolerance (maxDiffPixels, threshold), which compare resolves per scene.
     BASELINES="$(dirname "$CONFIG")/baselines" BASELINE_ARGS=()
     if [ -d "$BASELINES" ]; then BASELINE_ARGS=(--baselines "/work/$BASELINES"); fi
