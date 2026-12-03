@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.5.1](https://github.com/s3ntin3l8/visual-kit/compare/visual-kit-v0.5.0...visual-kit-v0.5.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **check:** key the cached base on the image's content, not its build id ([#59](https://github.com/s3ntin3l8/visual-kit/issues/59)) ([0a5eb46](https://github.com/s3ntin3l8/visual-kit/commit/0a5eb46174553738b98e41d773192df0efada6b0))
+* **deps:** bump playwright to 1.65.2 across the pin triangle ([#55](https://github.com/s3ntin3l8/visual-kit/issues/55)) ([383e0ef](https://github.com/s3ntin3l8/visual-kit/commit/383e0ef248daa2d6228ccb7f6704875fa0f87f31))
+
+
+### Performance Improvements
+
+* **check:** render once when the working tree is the merge base ([#60](https://github.com/s3ntin3l8/visual-kit/issues/60)) ([422f048](https://github.com/s3ntin3l8/visual-kit/commit/422f048b3aa98ba1aa3921c70ab875d4d8afc84b))
+
 ## [0.5.0](https://github.com/s3ntin3l8/visual-kit/compare/visual-kit-v0.4.1...visual-kit-v0.5.0) (2026-12-03)
 
 
