@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.0](https://github.com/s3ntin3l8/visual-kit/compare/visual-kit-v0.4.1...visual-kit-v0.5.0) (2026-12-03)
+
+
+### Features
+
+* **capture:** render shots in parallel with workers, serial scenes after ([#50](https://github.com/s3ntin3l8/visual-kit/issues/50)) ([069254e](https://github.com/s3ntin3l8/visual-kit/commit/069254e4a3776e361ddcd34a538a685c52e16df4))
+* **compare:** judge every shot against the merge base, check committed baselines separately, say where a shot changed ([#49](https://github.com/s3ntin3l8/visual-kit/issues/49)) ([40b64ff](https://github.com/s3ntin3l8/visual-kit/commit/40b64ff46d9fed8143a271569b6314dee9ef3bd9))
+
 ## [0.4.1](https://github.com/s3ntin3l8/visual-kit/compare/visual-kit-v0.4.0...visual-kit-v0.4.1) (2026-11-08)
 
 
