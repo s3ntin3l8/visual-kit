@@ -21,6 +21,6 @@ Reproducible screenshots, loops and visual checks for web apps from one pinned D
 
 ```sh
 npm ci && npm run lint && npm run test:unit
-docker run --rm --ipc=host -v "$PWD:/repo" -w /repo --entrypoint bash mcr.microsoft.com/playwright:v1.64.1-noble \
+docker run --rm --ipc=host -v "$PWD:/repo" -w /repo --entrypoint bash mcr.microsoft.com/playwright:v1.65.2-noble \
   -c "apt-get update -qq && apt-get install -y -qq ffmpeg fonts-noto-color-emoji && node --test test/e2e.test.mjs"
 ```

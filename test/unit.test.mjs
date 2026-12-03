@@ -598,6 +598,24 @@ test("validate: maxDiffPixels must be a non-negative integer, threshold a number
   }
 });
 
+test("the playwright pin moves as one: package.json, the Dockerfile and the e2e container agree", () => {
+  const root = new URL("../", import.meta.url);
+  const read = (file) => readFileSync(new URL(file, root), "utf8");
+  const pinned = JSON.parse(read("package.json")).dependencies.playwright;
+  const dockerfile = read("Dockerfile").match(/^FROM mcr\.microsoft\.com\/playwright:v(\S+)$/m)?.[1];
+  const e2e = read(".github/workflows/ci.yml").match(/image: mcr\.microsoft\.com\/playwright:v(\S+)/)?.[1];
+  assert.ok(dockerfile, "the Dockerfile FROM line names the pinned Playwright image");
+  assert.ok(e2e, "the e2e job names the pinned Playwright image");
+  assert.ok(dockerfile.startsWith(`${pinned}-`), `Dockerfile has v${dockerfile}, package.json pins ${pinned}`);
+  assert.equal(e2e, dockerfile, "the e2e container and the Dockerfile base image are the same tag");
+  // The copy-paste e2e commands in the docs are the same pin, and they have drifted before.
+  for (const file of ["README.md", "CLAUDE.md"]) {
+    const tags = [...read(file).matchAll(/mcr\.microsoft\.com\/playwright:v(\S+)/g)].map((m) => m[1]);
+    assert.ok(tags.length > 0, `${file} names the pinned Playwright image`);
+    for (const tag of tags) assert.equal(tag, dockerfile, `${file}'s docker run names the pinned Playwright image`);
+  }
+});
+
 test("capture: a failing step names its action and selector, and the Playwright call log is kept", async () => {
   const timeout = Object.assign(new Error('page.click: Timeout 15000ms exceeded.\nCall log:\n  - waiting for locator(\'text="x"\')\n  - element is not visible'));
   const page = { click: async () => { throw timeout; } };

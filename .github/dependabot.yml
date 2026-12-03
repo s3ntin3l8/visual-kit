@@ -18,5 +18,7 @@ updates:
     directory: "/"
     schedule: { interval: "weekly" }
     # The Playwright base image is pinned with package.json's playwright; same reason.
+    # The dependency name is the image without its registry (Dependabot titles the PR
+    # "bump playwright from …"), so "mcr.microsoft.com/playwright" would never match.
     ignore:
-      - dependency-name: "mcr.microsoft.com/playwright"
+      - dependency-name: "playwright"
