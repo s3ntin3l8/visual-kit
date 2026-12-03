@@ -66,7 +66,7 @@ visual-baseline: visual/.kit/run.sh ## Only for repos with "baseline": true scen
 `ROUTES` is a comma-separated list of scene names or paths. A path matches itself and everything below it
 (`/cases` and `/cases/` both match `/cases`, `/cases?x` and `/cases/ADV-024-A`).
 
-Only one check runs per checkout at a time (they share the base cache, the worktree and the demo port).
+Only one check runs per checkout at a time (they share the base cache, the worktree and the demo port). A check of the merge base itself (HEAD is the merge base, nothing changed or untracked, no `--repeat`), such as a CI run on a push to the default branch that only fills the base cache, renders once: when every scene rendered on the base, that render is also the head, and the report compares it with itself.
 
 ## Profiles
 

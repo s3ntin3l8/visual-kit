@@ -15,6 +15,12 @@ case " $* " in
   *" image inspect "*) echo "${STUB_IMAGE_CONTENT:-[\"sha256:layer\"]{}}" ;;
   *" capture "*)
     case "$*" in *"/out/${STUB_FAIL_CAPTURE:-no-such-dir}"*) exit 1 ;; esac # STUB_FAIL_CAPTURE=<dir under /out> makes that capture fail
+    # STUB_WRITE_PNG=1: the capture leaves one shot in its --out folder, as a real one would.
+    if [ -n "${STUB_WRITE_PNG-}" ]; then
+      host_out=$(printf '%s\n' "$@" | sed -n 's#^\(.*\):/out$#\1#p')
+      sub=$(printf '%s\n' "$@" | sed -n 's#^/out/\(.*\)$#\1#p' | head -1)
+      [ -n "$host_out" ] && [ -n "$sub" ] && mkdir -p "$host_out/$sub" && echo png >"$host_out/$sub/a.png"
+    fi
     if [ -n "${STUB_HOSTCALL-}" ]; then
       dir=$(printf '%s\n' "$@" | sed -n 's#^\(.*\):/hostcall$#\1#p')
       if [ -n "$dir" ]; then

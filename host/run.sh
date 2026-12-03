@@ -342,24 +342,46 @@ case "$MODE" in
       start_demo "$WORKTREE"
       # Scenes are read from the working tree's config, so one that needs a selector the base does not have
       # yet fails here. That is expected for new UI: it shows up as "new" in the report.
-      rm -rf "$CACHE/shots"
-      capture check "$CACHE/shots" || echo "visual-kit: some scenes failed on the base; they will show as new" >&2
+      rm -rf "$CACHE/shots" "$CACHE/complete"
+      # `complete` marks a base where every scene rendered: only such a base can stand in for the head (below).
+      if capture check "$CACHE/shots"; then touch "$CACHE/complete"
+      else echo "visual-kit: some scenes failed on the base; they will show as new" >&2; fi
       stop_demo
       # Only a base that rendered something is worth keeping: an empty one (broken demo, no scene matched)
       # would be reused forever and make every shot look new.
       if ! compgen -G "$CACHE/shots/*.png" >/dev/null; then
-        rm -rf "$CACHE/shots"
+        rm -rf "$CACHE/shots" "$CACHE/complete"
         echo "visual-kit: the base rendered no shots; it is not cached and everything will show as new" >&2
       fi
       git worktree remove --force "$WORKTREE"; WORKTREE=""
     else
       echo "visual-kit: reusing the cached base ($(git rev-parse --short "$MERGE_BASE"))"
     fi
-    echo "visual-kit: capturing the working tree"
-    start_demo "$ROOT"
     rm -rf "$OUT/head"
-    HEAD_RC=0; capture check "$OUT/head" || HEAD_RC=$?
-    stop_demo
+    HEAD_RC=0
+    # A check of the merge base itself (a push to the default branch, run to fill the base cache) would render the same
+    # tree twice. When HEAD is the merge base, nothing is changed or untracked, every scene rendered on the base and no
+    # --repeat asks for a second capture, the base render is the head render.
+    SAME_TREE=0
+    if [ "$REPEAT" = 1 ] && [ -f "$CACHE/complete" ] && [ "$(git rev-parse HEAD)" = "$MERGE_BASE" ]; then
+      # An unreadable status counts as changed: only a tree known to be clean may skip its own render.
+      if ! STATUS=$(git status --porcelain); then
+        echo "visual-kit: HEAD is the merge base, but git status failed; capturing the working tree anyway" >&2
+      elif [ -n "$STATUS" ]; then
+        echo "visual-kit: HEAD is the merge base, but the tree has changes ($(printf '%s\n' "$STATUS" | head -3 | sed 's/^...//' | paste -sd, -)); capturing it"
+      else
+        SAME_TREE=1
+      fi
+    fi
+    if [ "$SAME_TREE" = 1 ]; then
+      echo "visual-kit: the working tree is the merge base ($(git rev-parse --short "$MERGE_BASE")) with no changes; its base render is the head"
+      cp -R "$CACHE/shots" "$OUT/head"
+    else
+      echo "visual-kit: capturing the working tree"
+      start_demo "$ROOT"
+      capture check "$OUT/head" || HEAD_RC=$?
+      stop_demo
+    fi
     # --repeat N: capture the working tree N-1 more times and hold each against the first run (below).
     rm -rf "$OUT"/repeat-* "$OUT"/determinism-*
     REPEAT_RC=0
