@@ -259,7 +259,7 @@ export function changedElement(diff, elements) {
       before[k] = sum;
       sum += ends[k] - starts[k];
     }
-    rows[y] = { starts, ends, before, sum };
+    rows[y] = { starts, ends, before };
     total += sum;
   }
   if (!total) return null;
