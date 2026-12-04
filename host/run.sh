@@ -387,24 +387,8 @@ case "$MODE" in
       capture check "$OUT/head" || HEAD_RC=$?
       stop_demo
     fi
-    # CACHE_HEAD=1 (any non-empty value but 0): file this render as the base for its own commit too, so a later check
-    # whose merge base is this commit (the next push to the default branch, checked against its parent, or a pull request
-    # branching from it) reuses it instead of rendering it again. Only a clean tree where every scene rendered is that
-    # commit; anything else is not cached. A head that is the base render already is cached under that key.
-    if [ "${CACHE_HEAD:-0}" != 0 ] && [ "$SAME_TREE" = 0 ]; then
-      if [ "$HEAD_RC" = 0 ] && STATUS=$(git status --porcelain) && [ -z "$STATUS" ] && compgen -G "$OUT/head/*.png" >/dev/null; then
-        HEAD_CACHE="$CACHE_ROOT/$(cache_key "$(git rev-parse HEAD)")"
-        rm -rf "$HEAD_CACHE"
-        mkdir -p "$HEAD_CACHE"
-        cp -R "$OUT/head" "$HEAD_CACHE/shots"
-        touch "$HEAD_CACHE/complete"
-        echo "visual-kit: cached this commit's render ($(git rev-parse --short HEAD)) as the base for checks that start from it"
-      else
-        echo "visual-kit: CACHE_HEAD is set, but a scene failed, the tree has changes or nothing rendered; this render is not cached" >&2
-      fi
-    fi
     # --repeat N: capture the working tree N-1 more times and hold each against the first run (below).
-    rm -rf "$OUT"/repeat-* "$OUT"/determinism-*
+    rm -rf "$OUT"/repeat-* "$OUT"/determinism-* "$OUT/cached-head"
     REPEAT_RC=0
     if [ "$REPEAT" -gt 1 ] && [ "$HEAD_RC" = 0 ]; then
       for i in $(seq 2 "$REPEAT"); do
@@ -431,6 +415,36 @@ case "$MODE" in
         DET_RC=0; kit "$OUT" compare --base /out/head --head "/out/repeat-$i" --out "/out/determinism-$i" --config "$CONFIG" --fail-on-unstable || DET_RC=$?
         [ "$DET_RC" = 0 ] || UNSTABLE=1
       done
+    fi
+    # CACHE_HEAD=1 (any non-empty value but 0; `false` counts as set): file this render as the base for its own commit
+    # too, so a later check with the same cache key (same commit, image, routes, config, hooks, harness and DEMO_NOW:
+    # the next push to the default branch checked against its parent, or a pull request branching from this commit that
+    # leaves the harness alone) reuses it instead of rendering it again. Only a clean tree where every scene rendered and
+    # every --repeat capture agreed is that commit. Staged and moved into place, so a run killed mid-copy leaves no
+    # partial entry. `$OUT/cached-head` (the commit) tells a caller it happened. A head that is the base render already
+    # is cached under that key.
+    if [ "${CACHE_HEAD:-0}" != 0 ] && [ "$SAME_TREE" = 0 ]; then
+      WHY=""
+      if [ "$HEAD_RC" != 0 ]; then WHY="a scene failed to render"
+      elif [ "$REPEAT_RC" != 0 ] || [ "$UNSTABLE" != 0 ]; then WHY="the --repeat captures did not agree"
+      elif ! STATUS=$(git status --porcelain); then WHY="git status failed"
+      elif [ -n "$STATUS" ]; then WHY="the tree has changes ($(printf '%s\n' "$STATUS" | head -3 | sed 's/^...//' | paste -sd, -))"
+      elif ! compgen -G "$OUT/head/*.png" >/dev/null; then WHY="nothing rendered"
+      fi
+      if [ -z "$WHY" ]; then
+        HEAD_SHA=$(git rev-parse HEAD)
+        HEAD_CACHE="$CACHE_ROOT/$(cache_key "$HEAD_SHA")"
+        rm -rf "$HEAD_CACHE.tmp"
+        mkdir -p "$HEAD_CACHE.tmp"
+        cp -R "$OUT/head" "$HEAD_CACHE.tmp/shots"
+        touch "$HEAD_CACHE.tmp/complete"
+        rm -rf "$HEAD_CACHE"
+        mv "$HEAD_CACHE.tmp" "$HEAD_CACHE"
+        printf '%s\n' "$HEAD_SHA" > "$OUT/cached-head"
+        echo "visual-kit: cached this commit's render ($(git rev-parse --short HEAD)) as the base for checks that start from it"
+      else
+        echo "visual-kit: CACHE_HEAD is set, but $WHY; this render is not cached" >&2
+      fi
     fi
     echo "visual-kit: report at ${OUT#"$ROOT"/}/report/index.html (summary: ${OUT#"$ROOT"/}/report/summary.md)"
     # The report exists even when a scene failed on the working tree, but the failure is not forgotten.

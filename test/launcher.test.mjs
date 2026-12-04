@@ -217,6 +217,8 @@ describe("launcher CACHE_HEAD", { timeout: 60_000 }, () => {
     const first = run(r, ["check", "--base", "HEAD~1"], { env: env(r) });
     assert.equal(first.status, 0, first.out);
     assert.match(first.out, /cached this commit's render/, first.out);
+    const sha = spawnSync("git", ["rev-parse", "HEAD"], { cwd: r.dir, encoding: "utf8" }).stdout.trim();
+    assert.equal(readFileSync(path.join(r.dir, "visual/.out/check/cached-head"), "utf8").trim(), sha, "the marker names the commit");
     assert.equal(captures(r), 2, log(r));
     // The next check starting from this commit (a pull request branching from it) finds the render.
     const next = run(r, ["check", "--base", "main"], { env: env(r, { CACHE_HEAD: "0" }) });
@@ -230,13 +232,22 @@ describe("launcher CACHE_HEAD", { timeout: 60_000 }, () => {
     writeFileSync(path.join(r.dir, "app.txt"), "changed\n");
     const res = run(r, ["check", "--base", "HEAD~1"], { env: env(r) });
     assert.doesNotMatch(res.out, /cached this commit's render/);
-    assert.match(res.out, /this render is not cached/, res.out);
+    assert.match(res.out, /the tree has changes \(app\.txt\); this render is not cached/, res.out);
+    assert.ok(!existsSync(path.join(r.dir, "visual/.out/check/cached-head")), "no marker");
+  });
+
+  test("a render the --repeat captures disagree on is not cached", () => {
+    const r = twoCommits("cache-head-unstable");
+    const res = run(r, ["check", "--base", "HEAD~1", "--repeat", "2"], { env: env(r, { STUB_UNSTABLE_RC: "4" }) });
+    assert.doesNotMatch(res.out, /cached this commit's render/, res.out);
+    assert.match(res.out, /the --repeat captures did not agree/, res.out);
   });
 
   test("a head where a scene failed is not cached", () => {
     const r = twoCommits("cache-head-failed");
     const res = run(r, ["check", "--base", "HEAD~1"], { env: env(r, { STUB_FAIL_CAPTURE: "head" }) });
     assert.doesNotMatch(res.out, /cached this commit's render/, res.out);
+    assert.match(res.out, /a scene failed to render/, res.out);
   });
 
   test("without CACHE_HEAD nothing extra is cached", () => {
