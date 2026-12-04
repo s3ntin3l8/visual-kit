@@ -722,7 +722,7 @@ test("compare: a changed shot says what text changed and which element it is in"
   const card = json.entries.find((e) => e.file === "card.desktop.dark.png");
   assert.deepEqual(card.text, { lines: ["- listitem: 4 running · 2 idle", "+ listitem: 2 running · 4 idle"], more: 0 });
   assert.deepEqual(card.element, { label: 'listitem "2 running · 4 idle" (li.status)', x: 20, y: 5, width: 60, height: 20 });
-  assert.match(md, /\| `card` \| changed 1 of 1 \| desktop: 400 px, area 40×10 at 30,10 \(8% of the shot\), in listitem "2 running · 4 idle" \(li\.status\) \|/);
+  assert.match(md, /\| `card` \| changed 1 of 1 \| desktop: 400 px, area 40×10 at 30,10 \(8% of the shot\), in `listitem "2 running · 4 idle" \(li\.status\)` \|/);
   assert.match(md, /\*\*Text changes\*\*\n\n`card`:\n\n```diff\n- listitem: 4 running · 2 idle\n\+ listitem: 2 running · 4 idle\n```/);
   assert.match(html, /<pre class="text"><span class="del">- listitem: 4 running · 2 idle<\/span>/);
   assert.match(html, /In listitem &quot;2 running · 4 idle&quot; \(li\.status\)/);
@@ -753,4 +753,49 @@ test("compare: a render without snapshots or elements (an older cached base) giv
 test("compare: page text cannot close the text diff's code fence", () => {
   const { md } = factsFixture({ baseAria: "- text: a\n", headAria: "- text: ```\n@someone <b>x</b>\n" });
   assert.match(md, /````diff\n- text: a\n\+ text: ```\n\+ @someone <b>x<\/b>\n````/);
+});
+
+test("compare: an element's name and a console message reach summary.md only as code spans", () => {
+  const { md } = factsFixture({ elements: { "card.desktop.dark.png": [[0, 0, 100, 50, 'listitem "hi @someone | <img src=x> `x`" (li.a)', -1]] } });
+  assert.ok(md.includes('in `listitem "hi @someone \\| <img src=x> \'x\'" (li.a)`'), md);
+  const dir = mkdtempSync(path.join(tmpdir(), "vk-md-span-"));
+  for (const side of ["base", "head"]) {
+    mkdirSync(path.join(dir, side));
+    writeFileSync(path.join(dir, side, "a.png"), PNG.sync.write(png(10, 10, [1, 1, 1, 255])));
+  }
+  writeFileSync(path.join(dir, "head", "metrics.json"), JSON.stringify({ "a.png": { console: ["<a href=x>@someone</a>"] } }));
+  compare({ baseDir: path.join(dir, "base"), headDir: path.join(dir, "head"), outDir: path.join(dir, "r") });
+  assert.ok(readFileSync(path.join(dir, "r", "summary.md"), "utf8").includes("new console error: `<a href=x>@someone</a>`"));
+});
+
+test("compare: a scene's text diff names variants only when shots with a diff disagree", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "vk-variants-"));
+  for (const side of ["base", "head"]) mkdirSync(path.join(dir, side));
+  const marked = png(20, 20, [0, 0, 0, 255]);
+  for (const v of ["desktop.dark", "desktop.light", "phone.dark"]) {
+    writeFileSync(path.join(dir, "base", `s.${v}.png`), PNG.sync.write(png(20, 20, [255, 255, 255, 255])));
+    writeFileSync(path.join(dir, "head", `s.${v}.png`), PNG.sync.write(marked));
+  }
+  // Two shots have the same diff; the third recorded no snapshot.
+  for (const v of ["desktop.dark", "desktop.light"]) {
+    writeFileSync(path.join(dir, "base", `s.${v}.aria.txt`), "- text: a\n");
+    writeFileSync(path.join(dir, "head", `s.${v}.aria.txt`), "- text: b\n");
+  }
+  compare({ baseDir: path.join(dir, "base"), headDir: path.join(dir, "head"), outDir: path.join(dir, "r") });
+  assert.match(readFileSync(path.join(dir, "r", "summary.md"), "utf8"), /\n`s`:\n/);
+  // A third shot with another diff: now each block names its variants.
+  writeFileSync(path.join(dir, "base", "s.phone.dark.aria.txt"), "- text: a\n");
+  writeFileSync(path.join(dir, "head", "s.phone.dark.aria.txt"), "- text: c\n");
+  compare({ baseDir: path.join(dir, "base"), headDir: path.join(dir, "head"), outDir: path.join(dir, "r2") });
+  const md = readFileSync(path.join(dir, "r2", "summary.md"), "utf8");
+  assert.match(md, /`s` \(desktop dark, desktop light\):/);
+  assert.match(md, /`s` \(phone dark\):/);
+});
+
+test("changed element: counts are exact for scattered changes, without a table the size of the shot", () => {
+  const d = diffImage(50, 40, [[1, 1, 3, 1], [7, 1, 2, 1], [20, 30, 5, 5]]);
+  // 5 changed pixels in row 1, 25 below: the top strip holds 5 of 30, the bottom box 25.
+  assert.equal(changedElement(d, [[0, 0, 50, 5, "div.top", -1], [15, 25, 20, 15, "div.bottom", -1]]).label, "div.bottom");
+  assert.equal(changedElement(d, [[0, 0, 50, 5, "div.top", -1], [0, 0, 8, 2, "div.left", -1]]), null);
+  assert.equal(changedElement(diffImage(50, 40, [[1, 1, 3, 1], [7, 1, 2, 1]]), [[0, 0, 8, 2, "div.left", -1]]).label, "div.left", "4 of 5 changed pixels lie left of x 8");
 });

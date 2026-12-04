@@ -333,7 +333,8 @@ the pixel range, any size change, the union of the regions and the elements they
 of the shot), in list "Cases" (ul.cases)"), followed by findings (a finding every shot of the scene has is named once).
 Below the table, **Text changes** shows each scene's text diff in a `diff` code block, once per distinct diff (the
 variants named when not all of the scene's changed shots share it), at most 8 blocks; the rest are in
-`summary.json`. Page text only ever appears inside a code block. `index.html` stays per
+`summary.json`. Page text (a text diff, an element's name, a console message) only ever appears in summary.md inside a
+code block or a code span, so none of its markdown, HTML or mentions render. `index.html` stays per
 shot (with the element and the text diff of a changed shot), with the committed baseline and the head's diff against it (`baseline/`, `baseline-diff/`) next to base, head and diff when it differs, and a "Not this change" note on a shot whose baseline the base branch had already left behind. A baseline standing in for a base that did not render the shot is the base itself: it is never listed as moved or behind.
 
 ## What personal-landing validates

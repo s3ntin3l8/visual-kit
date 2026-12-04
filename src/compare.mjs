@@ -78,6 +78,12 @@ export function diffRegion(diff) {
   return { x: minX, y: minY, width: w, height: h, share: Math.round((w * h * 1000) / (width * height)) / 10 };
 }
 
+/**
+ * Page text (a console message, an element's accessible name) for summary.md: a code span, where no markdown, HTML or
+ * mention renders. A backtick in it would end the span, so it becomes a quote; the table escapes `|` (cellText).
+ */
+const codeSpan = (t) => `\`${String(t).replace(/\s+/g, " ").replaceAll("`", "'")}\``;
+
 /** What got worse (or better) between two metrics entries of the same shot. */
 function metricDelta(base = {}, head = {}) {
   const out = [];
@@ -93,7 +99,7 @@ function metricDelta(base = {}, head = {}) {
     if (!headAxe.has(id)) out.push(`axe \`${id}\` fixed (${v.nodes} nodes)`);
   }
   const baseConsole = new Set(base.console ?? []);
-  for (const line of head.console ?? []) if (!baseConsole.has(line)) out.push(`new console error: ${line.slice(0, 160)}`);
+  for (const line of head.console ?? []) if (!baseConsole.has(line)) out.push(`new console error: ${codeSpan(line.slice(0, 160))}`);
   if (head.overflow && !base.overflow) out.push("horizontal overflow introduced");
   if (!head.overflow && base.overflow) out.push("horizontal overflow fixed");
   if ((head.offscreen ?? 0) > (base.offscreen ?? 0)) {
@@ -115,7 +121,7 @@ function gateFindings(base = {}, head = {}) {
     if ((v.impact === "serious" || v.impact === "critical") && v.nodes > (before.get(v.id) ?? 0)) out.push({ kind: "axe", text: `axe \`${v.id}\` (${v.impact}): ${before.get(v.id) ?? 0} → ${v.nodes} nodes` });
   }
   const seen = new Set(base.console ?? []);
-  for (const line of head.console ?? []) if (!seen.has(line)) out.push({ kind: "console", text: `new console error: ${line.slice(0, 160)}` });
+  for (const line of head.console ?? []) if (!seen.has(line)) out.push({ kind: "console", text: `new console error: ${codeSpan(line.slice(0, 160))}` });
   return out;
 }
 
@@ -307,7 +313,7 @@ function sceneRow(scene, shots, all) {
     const span = (axis) => Math.max(...es.map((e) => Math.max(e.size.base[axis], e.size.head[axis])));
     if (regions.length) parts.push(regionText(unionRegion(regions, [span(0), span(1)])));
     const named = [...new Set(es.map((e) => e.element?.label).filter(Boolean))];
-    if (named.length) parts.push(`in ${named.slice(0, 2).join(" / ")}${named.length > 2 ? ` and ${named.length - 2} more` : ""}`);
+    if (named.length) parts.push(`in ${named.slice(0, 2).map(codeSpan).join(" / ")}${named.length > 2 ? ` and ${named.length - 2} more` : ""}`);
     detail.push(`${vp ? `${vp}: ` : ""}${parts.join(", ")}`);
   }
   const compared = shots.filter((e) => e.baseline && e.against === "base" && e.result === "changed");
@@ -332,7 +338,9 @@ function fence(body) {
   return "`".repeat(Math.max(3, longest + 1));
 }
 
-const diffBody = (t) => [...t.lines, ...(t.more ? [`… ${t.more} more changed line(s)`] : [])].join("\n");
+/** A text diff's lines, with the cut marked: summary.md and index.html show the same. */
+const diffLines = (t) => [...t.lines, ...(t.more ? [`… ${t.more} more changed line(s)`] : [])];
+const diffBody = (t) => diffLines(t).join("\n");
 
 /**
  * The changed shots' text diffs, one block per scene and distinct diff (a scene's variants usually change the same
@@ -351,8 +359,9 @@ function textSection(entries) {
   if (!blocks.length) return [];
   const out = ["**Text changes**", ""];
   for (const b of blocks.slice(0, MAX_TEXT_BLOCKS)) {
-    const changedShots = entries.filter((e) => e.scene === b.scene && e.result === "changed").length;
-    const where = b.shots.length === changedShots ? "" : ` (${b.shots.map((e) => [e.vp, e.scheme].filter(Boolean).join(" ") || e.file).join(", ")})`;
+    // Against the scene's shots that have a text diff: one without a snapshot does not make the others disagree.
+    const withText = entries.filter((e) => e.scene === b.scene && e.text).length;
+    const where = b.shots.length === withText ? "" : ` (${b.shots.map((e) => [e.vp, e.scheme].filter(Boolean).join(" ") || e.file).join(", ")})`;
     const f = fence(b.body);
     out.push(`\`${b.scene}\`${where}:`, "", `${f}diff`, b.body, f, "");
   }
@@ -398,7 +407,7 @@ function html(s) {
       (e) => `<section><h2>${esc(e.file)} <small>${e.result}${e.result === "changed" ? ` · ${e.pixels} px` : ""}${e.region ? ` · ${esc(regionText(e.region))}` : ""}${e.baseline ? ` · baseline ${e.baselineResult === "changed" ? "differs" : "matches"}` : ""}${e.tolerance ? ` · ${esc(toleranceText(e.tolerance))}` : ""}</small></h2>
 ${e.element ? `<p class="where">In ${esc(e.element.label)}</p>` : ""}
 ${e.health.length ? `<ul>${e.health.map((h) => `<li>${esc(h)}</li>`).join("")}</ul>` : ""}
-${e.text ? `<pre class="text">${[...e.text.lines, ...(e.text.more ? [`… ${e.text.more} more changed line(s)`] : [])].map((l) => `<span class="${l.startsWith("+") ? "add" : l.startsWith("-") ? "del" : ""}">${esc(l)}</span>`).join("\n")}</pre>` : ""}
+${e.text ? `<pre class="text">${diffLines(e.text).map((l) => `<span class="${l.startsWith("+") ? "add" : l.startsWith("-") ? "del" : ""}">${esc(l)}</span>`).join("\n")}</pre>` : ""}
 <div class="row"><figure><figcaption>base</figcaption>${cell("base", e.file, e.result !== "new")}</figure>
 <figure><figcaption>head</figcaption>${cell("head", e.file, e.result !== "removed")}</figure>
 <figure><figcaption>diff</figcaption>${cell("diff", e.file, e.result === "changed")}</figure>${e.baseline && e.against === "base" && e.baselineResult === "changed" ? `

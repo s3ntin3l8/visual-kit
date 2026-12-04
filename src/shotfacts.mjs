@@ -235,26 +235,56 @@ export function changedElement(diff, elements) {
   // elements.json is read back from a render: an entry that is not one is skipped, never a crash.
   const valid = (e) => Array.isArray(e) && e.length >= 5 && e.slice(0, 4).every(Number.isFinite) && typeof e[4] === "string";
   const { width, height, data } = diff;
-  // Summed-area table of the changed pixels: any box's count in O(1).
-  const sat = new Uint32Array((width + 1) * (height + 1));
+  // Each row's runs of changed pixels (start, end, and the run lengths summed so far): memory grows with the runs,
+  // not with the shot, and a box's count is a binary search per row.
+  const rows = new Array(height);
+  let total = 0;
   for (let y = 0; y < height; y++) {
-    let row = 0;
+    const starts = [];
+    const ends = [];
     for (let x = 0; x < width; x++) {
       const i = (y * width + x) * 4;
-      if (data[i] === 255 && data[i + 1] === 0 && data[i + 2] === 0) row++;
-      sat[(y + 1) * (width + 1) + x + 1] = sat[y * (width + 1) + x + 1] + row;
+      if (data[i] === 255 && data[i + 1] === 0 && data[i + 2] === 0) {
+        if (ends.length && ends[ends.length - 1] === x) ends[ends.length - 1] = x + 1;
+        else {
+          starts.push(x);
+          ends.push(x + 1);
+        }
+      }
     }
+    if (!starts.length) continue;
+    const before = new Array(starts.length);
+    let sum = 0;
+    for (let k = 0; k < starts.length; k++) {
+      before[k] = sum;
+      sum += ends[k] - starts[k];
+    }
+    rows[y] = { starts, ends, before, sum };
+    total += sum;
   }
-  const total = sat[height * (width + 1) + width];
   if (!total) return null;
+  // Changed pixels of row `r` left of column `x`.
+  const leftOf = (r, x) => {
+    let lo = 0;
+    let hi = r.starts.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (r.starts[mid] < x) lo = mid + 1;
+      else hi = mid;
+    }
+    if (!lo) return 0;
+    const k = lo - 1;
+    return r.before[k] + Math.min(r.ends[k], x) - r.starts[k];
+  };
   const count = (x0, y0, w, h) => {
     const ax = Math.max(0, Math.min(width, x0));
-    const ay = Math.max(0, Math.min(height, y0));
     const bx = Math.max(0, Math.min(width, x0 + w));
+    const ay = Math.max(0, Math.min(height, y0));
     const by = Math.max(0, Math.min(height, y0 + h));
-    if (bx <= ax || by <= ay) return 0;
-    const at = (x, y) => sat[y * (width + 1) + x];
-    return at(bx, by) - at(ax, by) - at(bx, ay) + at(ax, ay);
+    let n = 0;
+    if (bx <= ax) return 0;
+    for (let y = ay; y < by; y++) if (rows[y]) n += leftOf(rows[y], bx) - leftOf(rows[y], ax);
+    return n;
   };
   let best = -1;
   for (let k = 0; k < elements.length; k++) {
