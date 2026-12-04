@@ -300,7 +300,12 @@ case "$MODE" in
       done < <(git ls-files -z -co --exclude-standard -- ":(literal)$f")
     done
     set +f
-    KEY=$(printf '%s\n' "$MERGE_BASE" "$IMAGE_KEY" "$ROUTES" "$(git hash-object "$CONFIG")" "$([ -f "$HOOKS" ] && git hash-object "$HOOKS")" "$([ -f "$HOST_HOOKS" ] && git hash-object "$HOST_HOOKS")" "${DEMO_NOW:-}" "$KEY_FILES" | sha256 | cut -c1-16)
+    # The cache entry for a render of <commit> with this working tree's harness: the base looks itself up by it, and
+    # CACHE_HEAD files a clean head render under its own commit (below).
+    cache_key() {
+      printf '%s\n' "$1" "$IMAGE_KEY" "$ROUTES" "$(git hash-object "$CONFIG")" "$([ -f "$HOOKS" ] && git hash-object "$HOOKS")" "$([ -f "$HOST_HOOKS" ] && git hash-object "$HOST_HOOKS")" "${DEMO_NOW:-}" "$KEY_FILES" | sha256 | cut -c1-16
+    }
+    KEY=$(cache_key "$MERGE_BASE")
     CACHE_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/visual-kit/$(basename "$ROOT")-$(printf '%s' "$ROOT" | sha256 | cut -c1-8)"
     CACHE="$CACHE_ROOT/$KEY"
     mkdir -p "$CACHE_ROOT"
@@ -311,6 +316,9 @@ case "$MODE" in
     else
       echo "visual-kit: flock not found; two checks at once in this checkout would collide (cache, worktree, demo port)" >&2
     fi
+    # A CACHE_HEAD filing killed mid-copy leaves `<key>.tmp`; nothing reads it, so drop any (under the lock above when
+    # flock exists).
+    rm -rf "$CACHE_ROOT"/*.tmp
     if [ "$FRESH" = 1 ] || [ ! -d "$CACHE/shots" ]; then
       echo "visual-kit: capturing the base ($(git rev-parse --short "$MERGE_BASE"), merge-base with $BASE_REF)"
       WORKTREE="$CACHE.wt"
@@ -357,7 +365,7 @@ case "$MODE" in
     else
       echo "visual-kit: reusing the cached base ($(git rev-parse --short "$MERGE_BASE"))"
     fi
-    rm -rf "$OUT/head"
+    rm -rf "$OUT/head" "$OUT/cached-head"
     HEAD_RC=0
     # A check of the merge base itself (a push to the default branch, run to fill the base cache) would render the same
     # tree twice. When HEAD is the merge base, nothing is changed or untracked, every scene rendered on the base and no
@@ -376,6 +384,8 @@ case "$MODE" in
     if [ "$SAME_TREE" = 1 ]; then
       echo "visual-kit: the working tree is the merge base ($(git rev-parse --short "$MERGE_BASE")) with no changes; its base render is the head"
       cp -R "$CACHE/shots" "$OUT/head"
+      # The head is the base entry, already filed under this commit's key: CACHE_HEAD's marker says so too.
+      if [ "${CACHE_HEAD:-0}" != 0 ]; then git rev-parse HEAD > "$OUT/cached-head"; fi
     else
       echo "visual-kit: capturing the working tree"
       start_demo "$ROOT"
@@ -410,6 +420,37 @@ case "$MODE" in
         DET_RC=0; kit "$OUT" compare --base /out/head --head "/out/repeat-$i" --out "/out/determinism-$i" --config "$CONFIG" --fail-on-unstable || DET_RC=$?
         [ "$DET_RC" = 0 ] || UNSTABLE=1
       done
+    fi
+    # CACHE_HEAD=1 (any non-empty value but 0; `false` counts as set): file this render as the base for its own commit
+    # too, so a later check with the same cache key (same commit, image, routes, config, hooks, harness and DEMO_NOW:
+    # the next push to the default branch checked against its parent, or a pull request branching from this commit that
+    # leaves the harness alone) reuses it instead of rendering it again. Only a clean tree where every scene rendered and
+    # every --repeat capture agreed is that commit. Staged and moved into place, so a run killed mid-copy leaves no
+    # partial entry (a leftover `.tmp` is dropped at the next check). `$OUT/cached-head` (the commit) tells a caller the
+    # render is filed; a head that is the base render already is filed under that key, and gets the marker too.
+    if [ "${CACHE_HEAD:-0}" != 0 ] && [ "$SAME_TREE" = 0 ]; then
+      WHY=""
+      if [ "$HEAD_RC" != 0 ]; then WHY="a scene failed to render"
+      elif [ "$REPEAT_RC" != 0 ]; then WHY="a scene failed to render on a --repeat capture"
+      elif [ "$UNSTABLE" != 0 ]; then WHY="the --repeat captures did not agree"
+      elif ! STATUS=$(git status --porcelain); then WHY="git status failed"
+      elif [ -n "$STATUS" ]; then WHY="the tree has changes ($(printf '%s\n' "$STATUS" | head -3 | sed 's/^...//' | paste -sd, -))"
+      elif ! compgen -G "$OUT/head/*.png" >/dev/null; then WHY="nothing rendered"
+      fi
+      if [ -z "$WHY" ]; then
+        HEAD_SHA=$(git rev-parse HEAD)
+        HEAD_CACHE="$CACHE_ROOT/$(cache_key "$HEAD_SHA")"
+        rm -rf "$HEAD_CACHE.tmp"
+        mkdir -p "$HEAD_CACHE.tmp"
+        cp -R "$OUT/head" "$HEAD_CACHE.tmp/shots"
+        touch "$HEAD_CACHE.tmp/complete"
+        rm -rf "$HEAD_CACHE"
+        mv "$HEAD_CACHE.tmp" "$HEAD_CACHE"
+        printf '%s\n' "$HEAD_SHA" > "$OUT/cached-head"
+        echo "visual-kit: cached this commit's render ($(git rev-parse --short HEAD)) as the base for checks that start from it"
+      else
+        echo "visual-kit: CACHE_HEAD is set, but $WHY; this render is not cached" >&2
+      fi
     fi
     echo "visual-kit: report at ${OUT#"$ROOT"/}/report/index.html (summary: ${OUT#"$ROOT"/}/report/summary.md)"
     # The report exists even when a scene failed on the working tree, but the failure is not forgotten.

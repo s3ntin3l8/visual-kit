@@ -1,7 +1,7 @@
 // The host launcher's guards, against a stub `docker`: no container, no browser, so it runs on any host (macOS CI too).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, test } from "node:test";
@@ -195,6 +195,86 @@ describe("launcher: a check of the merge base itself", { timeout: 60_000 }, () =
     const res = run(r, ["check", "--base", "main"], { env: env(r, { STUB_FAIL_CAPTURE: "shots" }) });
     assert.doesNotMatch(res.out, /its base render is the head/, res.out);
     assert.equal(captures(r), 2, log(r));
+  });
+});
+
+describe("launcher CACHE_HEAD", { timeout: 60_000 }, () => {
+  const captures = (r) => log(r).split("\n").filter((l) => l.includes(" capture check ")).length;
+  const git = (r, ...a) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd: r.dir, encoding: "utf8" });
+  // A clean repo with a second commit: HEAD is checked against its parent, as a push to the default branch is.
+  const twoCommits = (name) => {
+    const r = repo(name);
+    writeFileSync(path.join(r.dir, ".gitignore"), "bin/\ndocker.log*\ncache/\nvisual/.out/\n");
+    writeFileSync(path.join(r.dir, "app.txt"), "two\n");
+    git(r, "add", "-A");
+    git(r, "commit", "-qm", "two");
+    return r;
+  };
+  const env = (r, extra = {}) => ({ XDG_CACHE_HOME: path.join(r.dir, "cache"), STUB_WRITE_PNG: "1", CACHE_HEAD: "1", ...extra });
+
+  test("files the head render as the base of its own commit", () => {
+    const r = twoCommits("cache-head");
+    const first = run(r, ["check", "--base", "HEAD~1"], { env: env(r) });
+    assert.equal(first.status, 0, first.out);
+    assert.match(first.out, /cached this commit's render/, first.out);
+    const sha = spawnSync("git", ["rev-parse", "HEAD"], { cwd: r.dir, encoding: "utf8" }).stdout.trim();
+    assert.equal(readFileSync(path.join(r.dir, "visual/.out/check/cached-head"), "utf8").trim(), sha, "the marker names the commit");
+    assert.equal(captures(r), 2, log(r));
+    // The next check starting from this commit (a pull request branching from it) finds the render.
+    const next = run(r, ["check", "--base", "main"], { env: env(r, { CACHE_HEAD: "0" }) });
+    assert.match(next.out, /reusing the cached base/, next.out);
+    assert.match(next.out, /its base render is the head/, next.out);
+    assert.equal(captures(r), 2, "no new render: " + log(r));
+  });
+
+  test("a tree with changes is not cached", () => {
+    const r = twoCommits("cache-head-dirty");
+    writeFileSync(path.join(r.dir, "app.txt"), "changed\n");
+    const res = run(r, ["check", "--base", "HEAD~1"], { env: env(r) });
+    assert.doesNotMatch(res.out, /cached this commit's render/);
+    assert.match(res.out, /the tree has changes \(app\.txt\); this render is not cached/, res.out);
+    assert.ok(!existsSync(path.join(r.dir, "visual/.out/check/cached-head")), "no marker");
+  });
+
+  test("a render the --repeat captures disagree on is not cached", () => {
+    const r = twoCommits("cache-head-unstable");
+    const res = run(r, ["check", "--base", "HEAD~1", "--repeat", "2"], { env: env(r, { STUB_UNSTABLE_RC: "4" }) });
+    assert.doesNotMatch(res.out, /cached this commit's render/, res.out);
+    assert.match(res.out, /the --repeat captures did not agree/, res.out);
+    assert.ok(!existsSync(path.join(r.dir, "visual/.out/check/cached-head")), "no marker");
+    const entries = readdirSync(path.join(r.dir, "cache/visual-kit"), { recursive: true }).filter((f) => f.endsWith("complete"));
+    assert.equal(entries.length, 1, "only the base entry: " + entries.join(", "));
+  });
+
+  test("a head that is the base render gets the marker too", () => {
+    const r = twoCommits("cache-head-same-tree");
+    const res = run(r, ["check", "--base", "main"], { env: env(r) });
+    assert.match(res.out, /its base render is the head/, res.out);
+    const sha = spawnSync("git", ["rev-parse", "HEAD"], { cwd: r.dir, encoding: "utf8" }).stdout.trim();
+    assert.equal(readFileSync(path.join(r.dir, "visual/.out/check/cached-head"), "utf8").trim(), sha);
+  });
+
+  test("a leftover staging folder is dropped by the next check", () => {
+    const r = twoCommits("cache-head-tmp");
+    run(r, ["check", "--base", "HEAD~1"], { env: env(r) });
+    const root = path.join(r.dir, "cache/visual-kit");
+    const [slot] = readdirSync(root).filter((d) => !d.startsWith("lock"));
+    mkdirSync(path.join(root, slot, "deadbeef.tmp/shots"), { recursive: true });
+    run(r, ["check", "--base", "HEAD~1"], { env: env(r) });
+    assert.ok(!existsSync(path.join(root, slot, "deadbeef.tmp")), "the .tmp is gone");
+  });
+
+  test("a head where a scene failed is not cached", () => {
+    const r = twoCommits("cache-head-failed");
+    const res = run(r, ["check", "--base", "HEAD~1"], { env: env(r, { STUB_FAIL_CAPTURE: "head" }) });
+    assert.doesNotMatch(res.out, /cached this commit's render/, res.out);
+    assert.match(res.out, /a scene failed to render/, res.out);
+  });
+
+  test("without CACHE_HEAD nothing extra is cached", () => {
+    const r = twoCommits("cache-head-off");
+    const res = run(r, ["check", "--base", "HEAD~1"], { env: env(r, { CACHE_HEAD: "" }) });
+    assert.doesNotMatch(res.out, /cached this commit's render|not cached/, res.out);
   });
 });
 
