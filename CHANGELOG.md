@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/s3ntin3l8/visual-kit/compare/visual-kit-v0.5.1...visual-kit-v0.6.0) (2026-12-04)
+
+
+### Features
+
+* **check:** CACHE_HEAD files a clean head render as the base of its own commit ([#61](https://github.com/s3ntin3l8/visual-kit/issues/61)) ([b45e353](https://github.com/s3ntin3l8/visual-kit/commit/b45e3534a2950f294fca71dc51f73572276c27a5))
+
 ## [0.5.1](https://github.com/s3ntin3l8/visual-kit/compare/visual-kit-v0.5.0...visual-kit-v0.5.1) (2026-12-03)
 
 
