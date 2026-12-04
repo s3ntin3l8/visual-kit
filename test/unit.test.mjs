@@ -13,6 +13,7 @@ import { capture, failureDetail, runStep, sceneUrl } from "../src/capture.mjs";
 import { createHost } from "../src/hostcall.mjs";
 import { PROFILES, selectScenes, variants } from "../src/profiles.mjs";
 import * as provenance from "../src/provenance.mjs";
+import { changedElement, stripMasked, textDiff } from "../src/shotfacts.mjs";
 
 function config(extra = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), "vk-"));
@@ -638,4 +639,118 @@ test("capture: a step's value is never named, and a long call log is cut with a 
   const detail = failureDetail(long);
   assert.equal(detail.length, 21);
   assert.equal(detail.at(-1), "... 5 more");
+});
+
+test("text diff: only the changed lines, indentation ignored, cut and marked", () => {
+  const before = "- banner:\n  - heading \"Sessions\" [level=1]\n- list:\n  - listitem: 4 running · 2 idle\n  - listitem: ok\n";
+  const after = "- banner:\n  - heading \"Sessions\" [level=1]\n- list:\n  - listitem: 2 running · 4 idle\n  - listitem: ok\n";
+  assert.deepEqual(textDiff(before, after), { lines: ["- listitem: 4 running · 2 idle", "+ listitem: 2 running · 4 idle"], more: 0 });
+  assert.equal(textDiff(before, before), null);
+  assert.equal(textDiff("- list:\n  - listitem: a\n", "- list:\n    - listitem: a\n"), null, "a block that only moved deeper is not a text change");
+  const many = textDiff(Array.from({ length: 30 }, (_, i) => `- text: a${i}`).join("\n"), Array.from({ length: 30 }, (_, i) => `- text: b${i}`).join("\n"), { maxLines: 4 });
+  assert.equal(many.lines.length, 4);
+  assert.equal(many.more, 56);
+  const long = textDiff("- text: x", `- text: ${"y".repeat(500)}`, { maxLen: 20 });
+  assert.equal(long.lines[1].length, 20);
+  assert.ok(long.lines[1].endsWith("…"));
+  // Additions between common lines keep their place.
+  assert.deepEqual(textDiff("a\nb\nc", "a\nx\nb\nc").lines, ["+ x"]);
+});
+
+test("text diff: a masked element's text is left out of the snapshot", () => {
+  const page = "- main:\n  - text: Updated 3 minutes ago\n  - list:\n    - listitem: Case 1\n";
+  assert.equal(stripMasked(page, ["- text: Updated 3 minutes ago"]), "- main:\n  - list:\n    - listitem: Case 1\n");
+  assert.equal(stripMasked(page, ["- list"]), page, "structure alone is shared with the rest of the page");
+});
+
+/** A diff image (pixelmatch's colours) with the pixels of `boxes` ([x, y, w, h]) marked changed. */
+function diffImage(width, height, boxes) {
+  const d = png(width, height, [200, 200, 200, 255]);
+  for (const [bx, by, bw, bh] of boxes) for (let y = by; y < by + bh; y++) for (let x = bx; x < bx + bw; x++) d.data.set([255, 0, 0, 255], (y * width + x) * 4);
+  return d;
+}
+
+test("changed element: the innermost element holding most of the change, with a named ancestor as context", () => {
+  const elements = [
+    [0, 0, 200, 100, 'navigation "Sessions" (nav#side)', -1],
+    [0, 0, 200, 50, "list (ul.sessions)", 0],
+    [0, 0, 200, 20, "div.session-item", 1],
+    [0, 20, 200, 20, "div.session-item", 1],
+  ];
+  // Inside the first item only.
+  assert.deepEqual(changedElement(diffImage(200, 100, [[10, 5, 30, 10]]), elements), { label: 'div.session-item in navigation "Sessions"', x: 0, y: 0, width: 200, height: 20 });
+  // Across both items: the list holds it.
+  assert.equal(changedElement(diffImage(200, 100, [[10, 0, 30, 45]]), elements).label, 'list (ul.sessions) in navigation "Sessions"');
+  // A named element is its own name.
+  assert.equal(changedElement(diffImage(200, 100, [[10, 60, 30, 30]]), elements).label, 'navigation "Sessions" (nav#side)');
+  // No element holds half of it: nothing is named.
+  assert.equal(changedElement(diffImage(400, 100, [[10, 5, 10, 10], [300, 50, 50, 50]]), elements), null);
+  assert.equal(changedElement(diffImage(200, 100, [[10, 5, 30, 10]]), undefined), null);
+  // A malformed entry or a parent link that points at itself is skipped, never a crash or a loop.
+  assert.equal(changedElement(diffImage(200, 100, [[10, 5, 30, 10]]), [null, "x", [0, 0, 200, 20, "div.a", 2], [0, 0, 200, 100, "div.b", 3]]).label, "div.a");
+});
+
+/** A base and head pair of one changed shot (and one unchanged) with optional snapshots and elements. */
+function factsFixture({ baseAria, headAria, elements, sameAria }) {
+  const dir = mkdtempSync(path.join(tmpdir(), "vk-facts-"));
+  for (const side of ["base", "head"]) mkdirSync(path.join(dir, side));
+  const blank = png(100, 50, [255, 255, 255, 255]);
+  const marked = png(100, 50, [255, 255, 255, 255]);
+  for (let y = 10; y < 20; y++) for (let x = 30; x < 70; x++) marked.data.set([0, 0, 0, 255], (y * 100 + x) * 4);
+  writeFileSync(path.join(dir, "base", "card.desktop.dark.png"), PNG.sync.write(blank));
+  writeFileSync(path.join(dir, "head", "card.desktop.dark.png"), PNG.sync.write(marked));
+  writeFileSync(path.join(dir, "base", "other.desktop.dark.png"), PNG.sync.write(blank));
+  writeFileSync(path.join(dir, "head", "other.desktop.dark.png"), PNG.sync.write(blank));
+  if (baseAria !== undefined) writeFileSync(path.join(dir, "base", "card.desktop.dark.aria.txt"), baseAria);
+  if (headAria !== undefined) writeFileSync(path.join(dir, "head", "card.desktop.dark.aria.txt"), headAria);
+  if (sameAria) {
+    writeFileSync(path.join(dir, "base", "other.desktop.dark.aria.txt"), "- text: before\n");
+    writeFileSync(path.join(dir, "head", "other.desktop.dark.aria.txt"), "- text: after\n");
+  }
+  if (elements) writeFileSync(path.join(dir, "head", "elements.json"), JSON.stringify(elements));
+  const s = compare({ baseDir: path.join(dir, "base"), headDir: path.join(dir, "head"), outDir: path.join(dir, "r") });
+  return { s, md: readFileSync(path.join(dir, "r", "summary.md"), "utf8"), html: readFileSync(path.join(dir, "r", "index.html"), "utf8"), json: JSON.parse(readFileSync(path.join(dir, "r", "summary.json"), "utf8")) };
+}
+
+test("compare: a changed shot says what text changed and which element it is in", () => {
+  const { json, md, html } = factsFixture({
+    baseAria: "- list:\n  - listitem: 4 running · 2 idle\n",
+    headAria: "- list:\n  - listitem: 2 running · 4 idle\n",
+    elements: { "card.desktop.dark.png": [[0, 0, 100, 50, "main (main#app)", -1], [20, 5, 60, 20, 'listitem "2 running · 4 idle" (li.status)', 0]] },
+    sameAria: true,
+  });
+  const card = json.entries.find((e) => e.file === "card.desktop.dark.png");
+  assert.deepEqual(card.text, { lines: ["- listitem: 4 running · 2 idle", "+ listitem: 2 running · 4 idle"], more: 0 });
+  assert.deepEqual(card.element, { label: 'listitem "2 running · 4 idle" (li.status)', x: 20, y: 5, width: 60, height: 20 });
+  assert.match(md, /\| `card` \| changed 1 of 1 \| desktop: 400 px, area 40×10 at 30,10 \(8% of the shot\), in listitem "2 running · 4 idle" \(li\.status\) \|/);
+  assert.match(md, /\*\*Text changes\*\*\n\n`card`:\n\n```diff\n- listitem: 4 running · 2 idle\n\+ listitem: 2 running · 4 idle\n```/);
+  assert.match(html, /<pre class="text"><span class="del">- listitem: 4 running · 2 idle<\/span>/);
+  assert.match(html, /In listitem &quot;2 running · 4 idle&quot; \(li\.status\)/);
+  // An unchanged shot is reported exactly as before, whatever its snapshots say.
+  const other = json.entries.find((e) => e.file === "other.desktop.dark.png");
+  assert.deepEqual(Object.keys(other).sort(), ["file", "gate", "health", "pixels", "resized", "result", "scene", "scheme", "size", "vp"]);
+});
+
+test("compare: a render without snapshots or elements (an older cached base) gives no text diff and no element, and no error", () => {
+  const plain = factsFixture({});
+  const noBase = factsFixture({ headAria: "- text: new\n", elements: { "card.desktop.dark.png": "not a list" } });
+  const card = (r) => r.json.entries.find((e) => e.file === "card.desktop.dark.png");
+  for (const r of [plain, noBase]) {
+    assert.equal(card(r).result, "changed");
+    assert.equal(card(r).text, undefined);
+    assert.equal(card(r).element, undefined);
+    assert.doesNotMatch(r.md, /Text changes/);
+  }
+  // A broken elements.json is ignored too.
+  const dir = mkdtempSync(path.join(tmpdir(), "vk-facts-broken-"));
+  for (const side of ["base", "head"]) mkdirSync(path.join(dir, side));
+  writeFileSync(path.join(dir, "base", "x.desktop.dark.png"), PNG.sync.write(png(10, 10, [255, 255, 255, 255])));
+  writeFileSync(path.join(dir, "head", "x.desktop.dark.png"), PNG.sync.write(png(10, 10, [0, 0, 0, 255])));
+  writeFileSync(path.join(dir, "head", "elements.json"), "{ not json");
+  assert.equal(compare({ baseDir: path.join(dir, "base"), headDir: path.join(dir, "head"), outDir: path.join(dir, "r") }).entries[0].element, undefined);
+});
+
+test("compare: page text cannot close the text diff's code fence", () => {
+  const { md } = factsFixture({ baseAria: "- text: a\n", headAria: "- text: ```\n@someone <b>x</b>\n" });
+  assert.match(md, /````diff\n- text: a\n\+ text: ```\n\+ @someone <b>x<\/b>\n````/);
 });

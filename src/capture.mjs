@@ -9,6 +9,7 @@ import { pageMetrics } from "./metrics.mjs";
 import { recordLoop } from "./loop.mjs";
 import { MARKER, guardReplace } from "./output.mjs";
 import * as provenance from "./provenance.mjs";
+import { ELEMENTS_FILE, ariaFile, shotFacts } from "./shotfacts.mjs";
 
 const STEP_TIMEOUT_MS = 15_000;
 const SETTLE_TIMEOUT_MS = 30_000;
@@ -153,12 +154,22 @@ async function openScene({ context, cfg, scene, variant, hooks, baseUrl }) {
   return { page, response, consoleErrors };
 }
 
-async function shoot(page, scene, variant, fullPage, cfg, outFile) {
+/**
+ * Takes the shot. With `facts`, also returns the shot's text and elements (shotfacts.mjs), read right before the
+ * screenshot, once the page is in the state the shot shows.
+ */
+async function shoot(page, scene, variant, fullPage, cfg, outFile, facts = false) {
   const css = emphasisCss(scene.emphasis);
   if (css) await page.addStyleTag({ content: css });
   if (scene.emphasis?.spotlight) await spotlight(page, scene.emphasis.spotlight, scene.emphasis.dim ?? 0.55);
-  const mask = [...(cfg.mask ?? []), ...(scene.mask ?? [])].map((sel) => page.locator(sel));
+  const maskSelectors = [...(cfg.mask ?? []), ...(scene.mask ?? [])];
+  const mask = maskSelectors.map((sel) => page.locator(sel));
   const options = { path: outFile, animations: "disabled", caret: "hide", mask, maskColor: "#ff00ff" };
+  // `frame`: the shot's rectangle in document coordinates (null: the whole page, or the viewport when not `full`).
+  let shot;
+  let frame = null;
+  let full = true;
+  let root = page.locator("body");
   if (scene.target) {
     const locator = page.locator(scene.target).first();
     await locator.scrollIntoViewIfNeeded();
@@ -166,12 +177,19 @@ async function shoot(page, scene, variant, fullPage, cfg, outFile) {
     if (!box) throw new Error(`${scene.name}: target ${scene.target} is not visible`);
     const doc = await page.evaluate(() => ({ scrollX: scrollX, scrollY: scrollY, width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight }));
     // Document coordinates only apply together with fullPage.
-    await page.screenshot({ ...options, fullPage: true, clip: padRect(box, doc, scene.padding ?? 24) });
+    frame = padRect(box, doc, scene.padding ?? 24);
+    shot = { ...options, fullPage: true, clip: frame };
+    root = locator;
   } else if (scene.clip) {
-    await page.screenshot({ ...options, fullPage: true, clip: scene.clip });
+    frame = scene.clip;
+    shot = { ...options, fullPage: true, clip: scene.clip };
   } else {
-    await page.screenshot({ ...options, fullPage: scene.fullPage ?? fullPage });
+    full = scene.fullPage ?? fullPage;
+    shot = { ...options, fullPage: full };
   }
+  const found = facts ? await shotFacts(page, { frame, full, root, mask: maskSelectors, scale: variant.viewport.scale ?? 1 }) : null;
+  await page.screenshot(shot);
+  return found;
 }
 
 /**
@@ -212,6 +230,9 @@ export async function capture({ cfg, profile: profileName, baseUrl, outDir, rout
     if (profile.loops && scene.loop) tasks.push({ index: tasks.length, scene, loop: true });
   }
 
+  // A check's shots carry their text and elements for `compare` (shotfacts.mjs). Not committed baselines (their set
+  // stays the shots, metrics and provenance) and not presentation or audit output (a file-name contract).
+  const withFacts = profileName === "check" && !onlyBaseline;
   const shotTask = async ({ index, scene, variant }) => {
     const label = `${scene.name} (${variant.vp}, ${variant.scheme})`;
     let context;
@@ -226,12 +247,14 @@ export async function capture({ cfg, profile: profileName, baseUrl, outDir, rout
       if (scene.steps?.length || scene.settle !== undefined) await settlePage(page, scene, hooks);
       // Measured before the shot: a spotlight overlay or injected CSS is decoration, not the page.
       const measured = profileName === "check" || profileName === "audit" ? { status: response?.status() ?? 0, ...(await pageMetrics(page)), console: consoleErrors } : null;
-      await shoot(page, scene, variant, profile.fullPage, cfg, path.join(stage, variant.file));
-      done.set(index, { files: [variant.file], metrics: measured && { [variant.file]: measured } });
+      const facts = await shoot(page, scene, variant, profile.fullPage, cfg, path.join(stage, variant.file), withFacts);
+      if (facts?.aria) writeFileSync(path.join(stage, ariaFile(variant.file)), facts.aria);
+      done.set(index, { files: [variant.file], metrics: measured && { [variant.file]: measured }, elements: facts?.elements && { [variant.file]: facts.elements } });
       log(`  ok  ${label}`);
     } catch (err) {
       // A shot without its metrics would read as "no violations before" in the report: drop it.
       rmSync(path.join(stage, variant.file), { force: true });
+      rmSync(path.join(stage, ariaFile(variant.file)), { force: true });
       done.set(index, { failure: `${label}: ${String(err.message).split("\n")[0]}` });
       log(`  FAIL ${label}: ${String(err.message).split("\n")[0]}`);
       for (const line of failureDetail(err)) log(`       ${line.trim()}`);
@@ -272,6 +295,7 @@ export async function capture({ cfg, profile: profileName, baseUrl, outDir, rout
     await browser.close();
   }
   const metrics = {};
+  const elements = {};
   const files = [];
   const failures = [];
   for (const t of tasks) {
@@ -280,9 +304,12 @@ export async function capture({ cfg, profile: profileName, baseUrl, outDir, rout
     if (r.failure) failures.push(r.failure);
     files.push(...(r.files ?? []));
     Object.assign(metrics, r.metrics ?? {});
+    Object.assign(elements, r.elements ?? {});
   }
 
   if (Object.keys(metrics).length) writeFileSync(path.join(stage, "metrics.json"), `${JSON.stringify(metrics, null, 2)}\n`);
+  // One line per shot: small, and readable in a diff of two captures.
+  if (Object.keys(elements).length) writeFileSync(path.join(stage, ELEMENTS_FILE), `{\n${Object.entries(elements).map(([f, e]) => `${JSON.stringify(f)}: ${JSON.stringify(e)}`).join(",\n")}\n}\n`);
   if (onlyBaseline) provenance.write(stage, cfg, profileName);
 
   // A check compares whatever rendered (a scene the base lacks fails there and shows as "new"), so its

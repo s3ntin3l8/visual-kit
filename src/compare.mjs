@@ -5,12 +5,23 @@ import { PNG } from "pngjs";
 import { MARKER, guardReplace } from "./output.mjs";
 import { variants } from "./profiles.mjs";
 import * as provenance from "./provenance.mjs";
+import { ELEMENTS_FILE, ariaFile, changedElement, textDiff } from "./shotfacts.mjs";
 
 export const DEFAULT_THRESHOLD = 0.1;
 export const DEFAULT_MAX_DIFF_PIXELS = 20;
 
 const pngs = (dir) => (existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith(".png")).sort() : []);
 const readMetrics = (dir) => (existsSync(path.join(dir, "metrics.json")) ? JSON.parse(readFileSync(path.join(dir, "metrics.json"), "utf8")) : {});
+/** A capture's elements.json; a render without one (an older visual-kit, committed baselines) or a broken one has none. */
+function readElements(dir) {
+  try {
+    return existsSync(path.join(dir, ELEMENTS_FILE)) ? JSON.parse(readFileSync(path.join(dir, ELEMENTS_FILE), "utf8")) : {};
+  } catch {
+    return {};
+  }
+}
+/** A shot's accessibility snapshot, or null when the render did not record one. */
+const readAria = (dir, file) => (existsSync(path.join(dir, ariaFile(file))) ? readFileSync(path.join(dir, ariaFile(file)), "utf8") : null);
 
 /** Pads a PNG with transparent pixels to width × height so two different-sized shots can be compared. */
 function pad(png, width, height) {
@@ -36,6 +47,7 @@ export function diffPngs(baseBuf, headBuf, { threshold = DEFAULT_THRESHOLD } = {
     size: { base: [base.width, base.height], head: [head.width, head.height] },
     region: pixels ? diffRegion(diff) : null,
     diff: pixels ? PNG.sync.write(diff) : null,
+    image: pixels ? diff : null,
   };
 }
 
@@ -141,6 +153,7 @@ export function compare({ baseDir, headDir, outDir, baselinesDir, cfg, threshold
   const baselineMetrics = baselinesDir ? readMetrics(baselinesDir) : {};
   const baseMetrics = readMetrics(baseDir);
   const headMetrics = readMetrics(headDir);
+  const headElements = readElements(headDir);
   const entries = [];
   const sceneOf = new Map();
   const variantOf = new Map();
@@ -179,6 +192,16 @@ export function compare({ baseDir, headDir, outDir, baselinesDir, cfg, threshold
     const changed = d.pixels > tol.maxDiffPixels || d.resized;
     const custom = tol.maxDiffPixels !== DEFAULT_MAX_DIFF_PIXELS || tol.threshold !== DEFAULT_THRESHOLD;
     if (d.diff && changed) writeFileSync(path.join(outDir, "diff", file), d.diff);
+    // What changed, besides where: the visible text (both sides need a snapshot) and the element the change falls in.
+    const said = {};
+    if (changed) {
+      const before = readAria(refDir, file);
+      const after = readAria(headDir, file);
+      const text = before !== null && after !== null ? textDiff(before, after) : null;
+      if (text) said.text = text;
+      const element = d.region ? changedElement(d.image, headElements[file]) : null;
+      if (element) said.element = element;
+    }
     const entry = {
       file,
       ...variant,
@@ -187,6 +210,7 @@ export function compare({ baseDir, headDir, outDir, baselinesDir, cfg, threshold
       resized: d.resized,
       size: d.size,
       ...(changed && d.region ? { region: d.region } : {}),
+      ...said,
       health: metricDelta(refMetrics, headMetrics[file]),
       gate: gateFindings(refMetrics, headMetrics[file]),
       ...(custom ? { tolerance: tol } : {}),
@@ -282,6 +306,8 @@ function sceneRow(scene, shots, all) {
     // the larger of its base and head, as its region was measured).
     const span = (axis) => Math.max(...es.map((e) => Math.max(e.size.base[axis], e.size.head[axis])));
     if (regions.length) parts.push(regionText(unionRegion(regions, [span(0), span(1)])));
+    const named = [...new Set(es.map((e) => e.element?.label).filter(Boolean))];
+    if (named.length) parts.push(`in ${named.slice(0, 2).join(" / ")}${named.length > 2 ? ` and ${named.length - 2} more` : ""}`);
     detail.push(`${vp ? `${vp}: ` : ""}${parts.join(", ")}`);
   }
   const compared = shots.filter((e) => e.baseline && e.against === "base" && e.result === "changed");
@@ -295,6 +321,43 @@ function sceneRow(scene, shots, all) {
   for (const e of shots) for (const h of e.health) findings.set(h, [...(findings.get(h) ?? []), [e.vp, e.scheme].filter(Boolean).join(" ")]);
   for (const [h, where] of findings) detail.push(where.length === all ? h : `${h} (${where.join(", ")})`);
   return `| \`${scene}\` | ${result} | ${detail.map(cellText).join("<br>")} |`;
+}
+
+/** At most this many text diffs in summary.md; the rest are in summary.json. */
+const MAX_TEXT_BLOCKS = 8;
+
+/** A code fence longer than any backtick run in `body`, so page text can never close it. */
+function fence(body) {
+  const longest = Math.max(0, ...(body.match(/`+/g) ?? []).map((r) => r.length));
+  return "`".repeat(Math.max(3, longest + 1));
+}
+
+const diffBody = (t) => [...t.lines, ...(t.more ? [`… ${t.more} more changed line(s)`] : [])].join("\n");
+
+/**
+ * The changed shots' text diffs, one block per scene and distinct diff (a scene's variants usually change the same
+ * text), naming the variants when not all of the scene's changed shots share it. Page text goes in a code block only:
+ * no markdown, HTML or mention in it is rendered.
+ */
+function textSection(entries) {
+  const blocks = [];
+  for (const e of entries) {
+    if (!e.text) continue;
+    const body = diffBody(e.text);
+    const block = blocks.find((b) => b.scene === e.scene && b.body === body);
+    if (block) block.shots.push(e);
+    else blocks.push({ scene: e.scene, body, shots: [e] });
+  }
+  if (!blocks.length) return [];
+  const out = ["**Text changes**", ""];
+  for (const b of blocks.slice(0, MAX_TEXT_BLOCKS)) {
+    const changedShots = entries.filter((e) => e.scene === b.scene && e.result === "changed").length;
+    const where = b.shots.length === changedShots ? "" : ` (${b.shots.map((e) => [e.vp, e.scheme].filter(Boolean).join(" ") || e.file).join(", ")})`;
+    const f = fence(b.body);
+    out.push(`\`${b.scene}\`${where}:`, "", `${f}diff`, b.body, f, "");
+  }
+  if (blocks.length > MAX_TEXT_BLOCKS) out.push(`${blocks.length - MAX_TEXT_BLOCKS} more text change(s) in \`summary.json\` (\`text\`).`, "");
+  return out;
 }
 
 function markdown(s) {
@@ -318,6 +381,7 @@ function markdown(s) {
   } else {
     lines.push("Nothing changed.", "");
   }
+  lines.push(...textSection(s.entries));
   const behind = s.baselines?.behind ?? [];
   if (behind.length) {
     const scenes = [...new Set(s.entries.filter((e) => behind.includes(e.file)).map((e) => `\`${e.scene}\``))];
@@ -332,7 +396,9 @@ function html(s) {
     .filter((e) => e.result !== "same" || e.health.length || e.baselineResult === "changed")
     .map(
       (e) => `<section><h2>${esc(e.file)} <small>${e.result}${e.result === "changed" ? ` · ${e.pixels} px` : ""}${e.region ? ` · ${esc(regionText(e.region))}` : ""}${e.baseline ? ` · baseline ${e.baselineResult === "changed" ? "differs" : "matches"}` : ""}${e.tolerance ? ` · ${esc(toleranceText(e.tolerance))}` : ""}</small></h2>
+${e.element ? `<p class="where">In ${esc(e.element.label)}</p>` : ""}
 ${e.health.length ? `<ul>${e.health.map((h) => `<li>${esc(h)}</li>`).join("")}</ul>` : ""}
+${e.text ? `<pre class="text">${[...e.text.lines, ...(e.text.more ? [`… ${e.text.more} more changed line(s)`] : [])].map((l) => `<span class="${l.startsWith("+") ? "add" : l.startsWith("-") ? "del" : ""}">${esc(l)}</span>`).join("\n")}</pre>` : ""}
 <div class="row"><figure><figcaption>base</figcaption>${cell("base", e.file, e.result !== "new")}</figure>
 <figure><figcaption>head</figcaption>${cell("head", e.file, e.result !== "removed")}</figure>
 <figure><figcaption>diff</figcaption>${cell("diff", e.file, e.result === "changed")}</figure>${e.baseline && e.against === "base" && e.baselineResult === "changed" ? `
@@ -344,7 +410,8 @@ ${e.health.length ? `<ul>${e.health.map((h) => `<li>${esc(h)}</li>`).join("")}</
   return `<!doctype html><meta charset="utf-8"><title>Visual check</title>
 <style>body{font:14px system-ui;background:#0f1115;color:#e6e6e6;margin:24px}small{color:#8a8f98;font-weight:400}
 .row{display:flex;gap:12px;align-items:flex-start}figure{flex:1;margin:0;min-width:0}img{width:100%;border:1px solid #2a2f37}
-figcaption{color:#8a8f98;margin-bottom:4px}section{margin-bottom:40px}li{color:#e0b341}.stale{color:#e0b341}</style>
+figcaption{color:#8a8f98;margin-bottom:4px}section{margin-bottom:40px}li{color:#e0b341}.stale{color:#e0b341}
+.where{color:#8a8f98}pre.text{background:#161a20;border:1px solid #2a2f37;padding:8px;overflow-x:auto}.add{color:#7ec699}.del{color:#e57373}</style>
 <h1>Visual check</h1><p>${s.total} shots: ${s.changed} changed, ${s.new} new, ${s.removed} removed, ${s.same} identical.</p>
 ${s.baselines?.unchecked?.length ? `<p class="stale">The committed baselines' ${esc(s.baselines.unchecked.join(", "))} were not checked: <code>compare</code> ran without <code>--config</code>.</p>` : ""}
 ${s.health.ok ? "" : `<p class="stale"><b>Health gate:</b> ${esc(s.health.entries.length)} shot(s) with new console errors or serious/critical axe nodes: ${esc(s.health.entries.map((e) => e.file).join(", "))}.</p>`}

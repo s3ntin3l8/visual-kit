@@ -306,12 +306,35 @@ after the report is written.
 A `check` (and an `audit`) also records per shot: axe violations (rule, impact, node count), console errors, horizontal
 overflow, controls cut off at the viewport edge (the first clipping ancestor decides: a horizontal scroller lets the user reach the control, an `overflow: hidden|clip` ancestor whose edge it passes swallows it even inside a scroller further up, which `overflow` alone cannot see; `aria-hidden`/`inert` controls are skipped), and controls without an accessible name (a select's option text and a textarea's initial value are not a name). The report shows what changed against the base.
 
+A `check` also writes, next to each shot, what `compare` needs to say what changed (the DOM is gone by then), taken
+right before the screenshot:
+
+- `<scene>.<vp>.<scheme>.aria.txt`: the shot's accessibility snapshot (Playwright's `ariaSnapshot()`): of the
+  `target` element for a target scene, else of the body. The text of `mask`ed elements is left out (it is masked
+  because it does not repeat).
+- `elements.json`: per shot, up to 300 candidate elements (anything with a role, explicit or implicit, an id, a test
+  id or a class, visible inside the shot) as `[x, y, width, height, label, parent]` in the PNG's pixels. `label` is the
+  role and accessible name plus a short selector (`listitem "Case 9418-26" (li.case)`), or the selector alone;
+  `parent` is the index of the nearest candidate ancestor (-1 for none).
+
+`visual-baseline` (committed baselines) and the presentation and audit profiles write neither. A failure to read
+them never fails a shot; the shot just has none. Both repeat as exactly as the pixels.
+
 The report: `summary.json` keeps one entry per shot (`file`, `scene`, `vp`, `scheme`, `result`, `pixels`, and for a
 changed shot `region`, the bounding box of the differing pixels `{ x, y, width, height, share }` with `share` the
-box's percentage of the shot). `summary.md` has one row per scene: how many of its shots changed, then per viewport
-the pixel range, any size change and the union of the regions ("desktop: 3885–4132 px, area 1180×40 at 18,300 (2%
-of the shot)"), followed by findings (a finding every shot of the scene has is named once). `index.html` stays per
-shot, with the committed baseline and the head's diff against it (`baseline/`, `baseline-diff/`) next to base, head and diff when it differs, and a "Not this change" note on a shot whose baseline the base branch had already left behind. A baseline standing in for a base that did not render the shot is the base itself: it is never listed as moved or behind.
+box's percentage of the shot). A changed shot also carries, when both sides recorded a snapshot and its text
+differs, `text: { lines, more }`: the changed lines in order (`- old` / `+ new`, indentation ignored), at most 12
+of at most 120 characters, `more` counting the changed lines cut. When an element of the head render holds at least
+half of the changed pixels, the innermost such one is `element: { label, x, y, width, height }` (PNG pixels); a label
+without an accessible name gets the nearest named ancestor as context (`div.session-item in navigation "Sessions"`).
+A render without the files (an older visual-kit's cached base, a committed baseline standing in for the base) just
+has no `text` and no `element`; an unchanged shot never carries either. `summary.md` has one row per scene: how many of its shots changed, then per viewport
+the pixel range, any size change, the union of the regions and the elements they are in ("desktop: 3885–4132 px, area 1180×40 at 18,300 (2%
+of the shot), in list "Cases" (ul.cases)"), followed by findings (a finding every shot of the scene has is named once).
+Below the table, **Text changes** shows each scene's text diff in a `diff` code block, once per distinct diff (the
+variants named when not all of the scene's changed shots share it), at most 8 blocks; the rest are in
+`summary.json`. Page text only ever appears inside a code block. `index.html` stays per
+shot (with the element and the text diff of a changed shot), with the committed baseline and the head's diff against it (`baseline/`, `baseline-diff/`) next to base, head and diff when it differs, and a "Not this change" note on a shot whose baseline the base branch had already left behind. A baseline standing in for a base that did not render the shot is the base itself: it is never listed as moved or behind.
 
 ## What personal-landing validates
 

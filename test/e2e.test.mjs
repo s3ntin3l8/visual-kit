@@ -1,7 +1,7 @@
 // Needs Chromium and ffmpeg: run it in the image (see README) or where `npx playwright install chromium` ran.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -28,14 +28,16 @@ function serve(port, accent, extraEnv = {}) {
 }
 
 describe("e2e", () => {
-  let base, head;
+  let base, head, text;
   before(async () => {
     base = await serve(4173);
     head = await serve(4174, "#e8431a");
+    text = await serve(4176, undefined, { FIXTURE_REPLACE: "Kindesumgang=>Sorgerecht" });
   });
   after(() => {
     base?.kill();
     head?.kill();
+    text?.kill();
   });
 
   test("check: the same page renders identically twice (the determinism contract)", async () => {
@@ -48,6 +50,28 @@ describe("e2e", () => {
     assert.equal(s.same, 12);
     assert.ok(b.metrics["home.desktop.dark.png"].axe);
     assert.equal(b.metrics["home.desktop.dark.png"].unnamed, 1); // the icon button without a name
+    // Each shot's text and elements are recorded, and repeat as exactly as its pixels.
+    for (const f of a.files) assert.equal(readFileSync(path.join(work, "b", f.replace(/\.png$/, ".aria.txt")), "utf8"), readFileSync(path.join(work, "a", f.replace(/\.png$/, ".aria.txt")), "utf8"), f);
+    assert.equal(readFileSync(path.join(work, "b", "elements.json"), "utf8"), readFileSync(path.join(work, "a", "elements.json"), "utf8"));
+    assert.match(readFileSync(path.join(work, "a", "home.desktop.dark.aria.txt"), "utf8"), /button "Open menu"/);
+    // A target scene's snapshot is the target's, not the page's.
+    assert.doesNotMatch(readFileSync(path.join(work, "a", "menu.desktop.dark.aria.txt"), "utf8"), /Open menu/);
+    assert.ok(statSync(path.join(work, "a", "elements.json")).size < 64 * 1024, "elements.json stays small");
+  });
+
+  test("check: a changed shot says what text changed and names the element", async () => {
+    await capture({ cfg, profile: "check", baseUrl: "http://127.0.0.1:4176", outDir: path.join(work, "t"), log() {} });
+    const s = compare({ baseDir: path.join(work, "a"), headDir: path.join(work, "t"), outDir: path.join(work, "text-report") });
+    const e = s.entries.find((x) => x.file === "home.desktop.dark.png");
+    assert.equal(e.result, "changed");
+    assert.ok(e.text.lines.some((l) => l.startsWith("-") && l.includes("Kindesumgang")), JSON.stringify(e.text));
+    assert.ok(e.text.lines.some((l) => l.startsWith("+") && l.includes("Sorgerecht")), JSON.stringify(e.text));
+    assert.match(e.element.label, /div\.card/);
+    // The element's box (PNG pixels) holds the changed region.
+    const r = e.region;
+    assert.ok(e.element.x <= r.x && e.element.y <= r.y && e.element.x + e.element.width >= r.x + r.width && e.element.y + e.element.height >= r.y + r.height, JSON.stringify([e.element, r]));
+    assert.match(readFileSync(path.join(work, "text-report", "summary.md"), "utf8"), /\*\*Text changes\*\*/);
+    assert.equal(s.entries.find((x) => x.file === "settings.desktop.dark.png").text, undefined);
   });
 
   test("workers: shots rendered in parallel equal one-at-a-time, in the same order, with serial scenes after", async () => {
@@ -84,6 +108,7 @@ describe("e2e", () => {
     assert.deepEqual(made.failures, []);
     assert.deepEqual(made.files.sort(), ["home.desktop.dark.png", "home.desktop.light.png", "home.phone.dark.png", "home.phone.light.png", "menu.desktop.dark.png", "menu.desktop.light.png", "menu.phone.dark.png", "menu.phone.light.png"]);
     assert.ok(existsSync(path.join(baselines, "metrics.json")));
+    assert.ok(readdirSync(baselines).every((f) => !f.endsWith(".aria.txt") && f !== "elements.json"), "the committed set carries no snapshots");
     const original = readFileSync(path.join(baselines, "provenance.json"), "utf8");
     const recorded = JSON.parse(original);
     assert.deepEqual(Object.keys(recorded).sort(), ["playwright", "runner", "viewports"]);
