@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/s3ntin3l8/visual-kit/compare/visual-kit-v0.6.0...visual-kit-v0.7.0) (2026-12-04)
+
+
+### Features
+
+* **compare:** say what changed in a shot: a text diff and the changed element ([#64](https://github.com/s3ntin3l8/visual-kit/issues/64)) ([2d90809](https://github.com/s3ntin3l8/visual-kit/commit/2d908097464d73867aa373b2276d9e945995e106))
+
 ## [0.6.0](https://github.com/s3ntin3l8/visual-kit/compare/visual-kit-v0.5.1...visual-kit-v0.6.0) (2026-12-04)
 
 
