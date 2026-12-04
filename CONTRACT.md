@@ -68,6 +68,8 @@ visual-baseline: visual/.kit/run.sh ## Only for repos with "baseline": true scen
 
 Only one check runs per checkout at a time (they share the base cache, the worktree and the demo port). A check of the merge base itself (HEAD is the merge base, nothing changed or untracked, no `--repeat`), such as a CI run on a push to the default branch that only fills the base cache, renders once: when every scene rendered on the base, that render is also the head, and the report compares it with itself.
 
+`CACHE_HEAD=1` (in the environment, like `HEALTH_GATE`) also files the head render as a base: under the key of HEAD's own commit, as if a later check had rendered it as its merge base. A push to the default branch checked against its parent (`BASE=HEAD~1`) then renders only its own commit, reuses the parent's cached render as the base, and leaves its own render for the next push and for every pull request that branches from it. Only a clean tree (nothing changed or untracked) where every scene rendered is cached; otherwise the launcher says why and caches nothing.
+
 ## Profiles
 
 All presentation shots are **viewport-sized** unless the scene says `fullPage`; check and audit shots are

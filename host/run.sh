@@ -300,7 +300,12 @@ case "$MODE" in
       done < <(git ls-files -z -co --exclude-standard -- ":(literal)$f")
     done
     set +f
-    KEY=$(printf '%s\n' "$MERGE_BASE" "$IMAGE_KEY" "$ROUTES" "$(git hash-object "$CONFIG")" "$([ -f "$HOOKS" ] && git hash-object "$HOOKS")" "$([ -f "$HOST_HOOKS" ] && git hash-object "$HOST_HOOKS")" "${DEMO_NOW:-}" "$KEY_FILES" | sha256 | cut -c1-16)
+    # The cache entry for a render of <commit> with this working tree's harness: the base looks itself up by it, and
+    # CACHE_HEAD files a clean head render under its own commit (below).
+    cache_key() {
+      printf '%s\n' "$1" "$IMAGE_KEY" "$ROUTES" "$(git hash-object "$CONFIG")" "$([ -f "$HOOKS" ] && git hash-object "$HOOKS")" "$([ -f "$HOST_HOOKS" ] && git hash-object "$HOST_HOOKS")" "${DEMO_NOW:-}" "$KEY_FILES" | sha256 | cut -c1-16
+    }
+    KEY=$(cache_key "$MERGE_BASE")
     CACHE_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/visual-kit/$(basename "$ROOT")-$(printf '%s' "$ROOT" | sha256 | cut -c1-8)"
     CACHE="$CACHE_ROOT/$KEY"
     mkdir -p "$CACHE_ROOT"
@@ -381,6 +386,22 @@ case "$MODE" in
       start_demo "$ROOT"
       capture check "$OUT/head" || HEAD_RC=$?
       stop_demo
+    fi
+    # CACHE_HEAD=1 (any non-empty value but 0): file this render as the base for its own commit too, so a later check
+    # whose merge base is this commit (the next push to the default branch, checked against its parent, or a pull request
+    # branching from it) reuses it instead of rendering it again. Only a clean tree where every scene rendered is that
+    # commit; anything else is not cached. A head that is the base render already is cached under that key.
+    if [ "${CACHE_HEAD:-0}" != 0 ] && [ "$SAME_TREE" = 0 ]; then
+      if [ "$HEAD_RC" = 0 ] && STATUS=$(git status --porcelain) && [ -z "$STATUS" ] && compgen -G "$OUT/head/*.png" >/dev/null; then
+        HEAD_CACHE="$CACHE_ROOT/$(cache_key "$(git rev-parse HEAD)")"
+        rm -rf "$HEAD_CACHE"
+        mkdir -p "$HEAD_CACHE"
+        cp -R "$OUT/head" "$HEAD_CACHE/shots"
+        touch "$HEAD_CACHE/complete"
+        echo "visual-kit: cached this commit's render ($(git rev-parse --short HEAD)) as the base for checks that start from it"
+      else
+        echo "visual-kit: CACHE_HEAD is set, but a scene failed, the tree has changes or nothing rendered; this render is not cached" >&2
+      fi
     fi
     # --repeat N: capture the working tree N-1 more times and hold each against the first run (below).
     rm -rf "$OUT"/repeat-* "$OUT"/determinism-*

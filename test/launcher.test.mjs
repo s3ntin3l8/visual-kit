@@ -198,6 +198,54 @@ describe("launcher: a check of the merge base itself", { timeout: 60_000 }, () =
   });
 });
 
+describe("launcher CACHE_HEAD", { timeout: 60_000 }, () => {
+  const captures = (r) => log(r).split("\n").filter((l) => l.includes(" capture check ")).length;
+  const git = (r, ...a) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd: r.dir, encoding: "utf8" });
+  // A clean repo with a second commit: HEAD is checked against its parent, as a push to the default branch is.
+  const twoCommits = (name) => {
+    const r = repo(name);
+    writeFileSync(path.join(r.dir, ".gitignore"), "bin/\ndocker.log*\ncache/\nvisual/.out/\n");
+    writeFileSync(path.join(r.dir, "app.txt"), "two\n");
+    git(r, "add", "-A");
+    git(r, "commit", "-qm", "two");
+    return r;
+  };
+  const env = (r, extra = {}) => ({ XDG_CACHE_HOME: path.join(r.dir, "cache"), STUB_WRITE_PNG: "1", CACHE_HEAD: "1", ...extra });
+
+  test("files the head render as the base of its own commit", () => {
+    const r = twoCommits("cache-head");
+    const first = run(r, ["check", "--base", "HEAD~1"], { env: env(r) });
+    assert.equal(first.status, 0, first.out);
+    assert.match(first.out, /cached this commit's render/, first.out);
+    assert.equal(captures(r), 2, log(r));
+    // The next check starting from this commit (a pull request branching from it) finds the render.
+    const next = run(r, ["check", "--base", "main"], { env: env(r, { CACHE_HEAD: "0" }) });
+    assert.match(next.out, /reusing the cached base/, next.out);
+    assert.match(next.out, /its base render is the head/, next.out);
+    assert.equal(captures(r), 2, "no new render: " + log(r));
+  });
+
+  test("a tree with changes is not cached", () => {
+    const r = twoCommits("cache-head-dirty");
+    writeFileSync(path.join(r.dir, "app.txt"), "changed\n");
+    const res = run(r, ["check", "--base", "HEAD~1"], { env: env(r) });
+    assert.doesNotMatch(res.out, /cached this commit's render/);
+    assert.match(res.out, /this render is not cached/, res.out);
+  });
+
+  test("a head where a scene failed is not cached", () => {
+    const r = twoCommits("cache-head-failed");
+    const res = run(r, ["check", "--base", "HEAD~1"], { env: env(r, { STUB_FAIL_CAPTURE: "head" }) });
+    assert.doesNotMatch(res.out, /cached this commit's render/, res.out);
+  });
+
+  test("without CACHE_HEAD nothing extra is cached", () => {
+    const r = twoCommits("cache-head-off");
+    const res = run(r, ["check", "--base", "HEAD~1"], { env: env(r, { CACHE_HEAD: "" }) });
+    assert.doesNotMatch(res.out, /cached this commit's render|not cached/, res.out);
+  });
+});
+
 describe("launcher cache key: the image", { timeout: 60_000 }, () => {
   test("a rebuild of the same image keeps the cached base, a different image does not", () => {
     // The key shows as the cache folder the base capture is mounted at. The stub's capture writes no shot, so the
