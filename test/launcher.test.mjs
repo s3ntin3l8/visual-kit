@@ -1,7 +1,7 @@
 // The host launcher's guards, against a stub `docker`: no container, no browser, so it runs on any host (macOS CI too).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, test } from "node:test";
@@ -241,6 +241,27 @@ describe("launcher CACHE_HEAD", { timeout: 60_000 }, () => {
     const res = run(r, ["check", "--base", "HEAD~1", "--repeat", "2"], { env: env(r, { STUB_UNSTABLE_RC: "4" }) });
     assert.doesNotMatch(res.out, /cached this commit's render/, res.out);
     assert.match(res.out, /the --repeat captures did not agree/, res.out);
+    assert.ok(!existsSync(path.join(r.dir, "visual/.out/check/cached-head")), "no marker");
+    const entries = readdirSync(path.join(r.dir, "cache/visual-kit"), { recursive: true }).filter((f) => f.endsWith("complete"));
+    assert.equal(entries.length, 1, "only the base entry: " + entries.join(", "));
+  });
+
+  test("a head that is the base render gets the marker too", () => {
+    const r = twoCommits("cache-head-same-tree");
+    const res = run(r, ["check", "--base", "main"], { env: env(r) });
+    assert.match(res.out, /its base render is the head/, res.out);
+    const sha = spawnSync("git", ["rev-parse", "HEAD"], { cwd: r.dir, encoding: "utf8" }).stdout.trim();
+    assert.equal(readFileSync(path.join(r.dir, "visual/.out/check/cached-head"), "utf8").trim(), sha);
+  });
+
+  test("a leftover staging folder is dropped by the next check", () => {
+    const r = twoCommits("cache-head-tmp");
+    run(r, ["check", "--base", "HEAD~1"], { env: env(r) });
+    const root = path.join(r.dir, "cache/visual-kit");
+    const [slot] = readdirSync(root).filter((d) => !d.startsWith("lock"));
+    mkdirSync(path.join(root, slot, "deadbeef.tmp/shots"), { recursive: true });
+    run(r, ["check", "--base", "HEAD~1"], { env: env(r) });
+    assert.ok(!existsSync(path.join(root, slot, "deadbeef.tmp")), "the .tmp is gone");
   });
 
   test("a head where a scene failed is not cached", () => {
