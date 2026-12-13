@@ -32,6 +32,7 @@ case " $* " in
       # STUB_SHOTS="x.png y.png" names them; STUB_PNG is the file each is a copy of.
       if [ -n "$host_out" ] && [ -n "$sub" ]; then
         mkdir -p "$host_out/$sub"
+        echo stub >"$host_out/$sub/.visual-kit"
         for shot in ${STUB_SHOTS:-a.png}; do
           if [ -n "${STUB_PNG-}" ]; then cp "$STUB_PNG" "$host_out/$sub/$shot"; else echo png >"$host_out/$sub/$shot"; fi
         done

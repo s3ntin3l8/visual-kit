@@ -2,6 +2,7 @@
 // rendered everything. Scene selection lives here and not in the launcher: a route is a scene name or a path prefix.
 import { readdirSync, rmSync } from "node:fs";
 import path from "node:path";
+import { guardReplace } from "./output.mjs";
 import { selectScenes, variants } from "./profiles.mjs";
 
 /**
@@ -13,6 +14,7 @@ import { selectScenes, variants } from "./profiles.mjs";
 export function narrow({ cfg, dir, routes }) {
   const names = selectScenes(cfg, "check", routes).filter((s) => variants(cfg, "check", s).length).map((s) => s.name);
   if (!names.length) throw new Error(`no scene matches profile "check" and --routes ${routes.join(",")}`);
+  guardReplace(dir); // it deletes: only from a folder this tool wrote
   const keep = new Set(names);
   for (const file of readdirSync(dir)) {
     // `<scene>.<viewport>.<scheme>.png` / `.aria.txt`; a scene name has no dot (schema).

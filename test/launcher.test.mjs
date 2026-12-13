@@ -246,6 +246,19 @@ describe("launcher: a narrowed check and a full cached base", { timeout: 60_000 
     return readdirSync(path.join(root, readdirSync(root)[0])).filter((f) => f !== "lock").sort();
   };
 
+  const fullShots = (r, key) => {
+    const root = path.join(r.dir, "cache/visual-kit");
+    return readdirSync(path.join(root, readdirSync(root)[0], key, "shots")).filter((f) => f.endsWith(".png")).length;
+  };
+
+  test("a --routes list with no entry is a full check", () => {
+    const r = setup("narrow-comma");
+    const res = run(r, ["check", "--base", "main", "--routes", " , "], { env: env(r, { CACHE_HEAD: "1" }) });
+    assert.equal(res.status, 0, res.out);
+    assert.doesNotMatch(res.out, /narrows this render/);
+    assert.ok(existsSync(out(r, "cached-head")));
+  });
+
   test("reuses the full render and compares only the selected scenes", () => {
     const r = setup("narrow-pr");
     fileFull(r);
@@ -260,6 +273,7 @@ describe("launcher: a narrowed check and a full cached base", { timeout: 60_000 
     const s = reported(r);
     assert.deepEqual(s.entries.map((e) => e.scene).sort(), ["case-detail", "cases", "settings"]);
     assert.deepEqual([s.same, s.removed, s.new], [3, 0, 0]);
+    assert.equal(fullShots(r, entries(r)[0]), NAMES.length, "the full entry is read, never cut down");
   });
 
   test("a selected scene the full render lacks is new", () => {
@@ -313,8 +327,7 @@ describe("launcher: a narrowed check and a full cached base", { timeout: 60_000 
     const fresh = narrowed(r, "home", { base: "HEAD~1", args: ["--fresh"], extra: one });
     assert.match(fresh.out, /capturing the base/, fresh.out);
     assert.equal(entries(r).length, 2, "filed under its own key");
-    const shots = path.join(r.dir, "cache/visual-kit");
-    assert.equal(readdirSync(path.join(shots, readdirSync(shots)[0], full, "shots")).filter((f) => f.endsWith(".png")).length, NAMES.length);
+    assert.equal(fullShots(r, full), NAMES.length);
     const again = narrowed(r, "home", { base: "HEAD~1", extra: one });
     assert.match(again.out, /reusing the cached base/, again.out);
     assert.doesNotMatch(log(r), / narrow /);

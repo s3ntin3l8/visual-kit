@@ -71,7 +71,7 @@ async function main() {
       return 0;
     }
     case "narrow": {
-      if (!values.dir) throw new Error("narrow needs --dir");
+      if (!values.dir || !routes.length) throw new Error("narrow needs --dir and --routes");
       narrow({ cfg: loadConfig(configPath), dir: path.resolve(values.dir), routes });
       return 0;
     }

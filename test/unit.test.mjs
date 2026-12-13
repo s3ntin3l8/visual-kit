@@ -810,5 +810,7 @@ test("narrow keeps the shots and snapshots of the scenes --routes selects", () =
   assert.equal(readdirSync(dir).length, files.length, "nothing is deleted on an error");
   assert.deepEqual(narrow({ cfg, dir, routes: ["/cases/"] }), ["cases", "case-detail"]);
   assert.deepEqual(readdirSync(dir).sort(), [".visual-kit", "case-detail.phone.light.png", "cases.desktop.dark.aria.txt", "cases.desktop.dark.png", "metrics.json"]);
+  rmSync(path.join(dir, ".visual-kit"));
+  assert.throws(() => narrow({ cfg, dir, routes: ["settings"] }), /not written by visual-kit/);
   rmSync(dir, { recursive: true });
 });

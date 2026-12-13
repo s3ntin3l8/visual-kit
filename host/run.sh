@@ -63,6 +63,9 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+# A list with no entry in it (",") narrows nothing: a full render, as the runner reads it.
+[ -n "${ROUTES//[[:space:],]/}" ] || ROUTES=""
+
 # Only check reads REPEAT (like HEALTH_GATE), so an unrelated REPEAT in the environment cannot break the other modes.
 [ "$MODE" = check ] || [ "$REPEAT_FLAG" = 0 ] || die "--repeat is for the check mode"
 if [ "$MODE" = check ]; then
