@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0](https://github.com/s3ntin3l8/visual-kit/compare/visual-kit-v0.7.0...visual-kit-v0.8.0) (2026-12-13)
+
+
+### Features
+
+* reuse a cached full base render for a check narrowed by routes ([#69](https://github.com/s3ntin3l8/visual-kit/issues/69)) ([4981246](https://github.com/s3ntin3l8/visual-kit/commit/4981246a2897987684ac57791c9609fb16dafe75))
+
 ## [0.7.0](https://github.com/s3ntin3l8/visual-kit/compare/visual-kit-v0.6.0...visual-kit-v0.7.0) (2026-12-04)
 
 
