@@ -9,6 +9,7 @@ import { compare, diffPngs } from "../src/compare.mjs";
 import { padRect } from "../src/clip.mjs";
 import { hostEnv, loadConfig } from "../src/config.mjs";
 import { lastChangeSeconds, loopEnd } from "../src/freeze.mjs";
+import { narrow } from "../src/narrow.mjs";
 import { capture, failureDetail, runStep, sceneUrl } from "../src/capture.mjs";
 import { createHost } from "../src/hostcall.mjs";
 import { PROFILES, selectScenes, variants } from "../src/profiles.mjs";
@@ -798,4 +799,16 @@ test("changed element: counts are exact for scattered changes, without a table t
   assert.equal(changedElement(d, [[0, 0, 50, 5, "div.top", -1], [15, 25, 20, 15, "div.bottom", -1]]).label, "div.bottom");
   assert.equal(changedElement(d, [[0, 0, 50, 5, "div.top", -1], [0, 0, 8, 2, "div.left", -1]]), null);
   assert.equal(changedElement(diffImage(50, 40, [[1, 1, 3, 1], [7, 1, 2, 1]]), [[0, 0, 8, 2, "div.left", -1]]).label, "div.left", "4 of 5 changed pixels lie left of x 8");
+});
+
+test("narrow keeps the shots and snapshots of the scenes --routes selects", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "vk-narrow-"));
+  const cfg = { scenes: [{ name: "cases", path: "/cases" }, { name: "case-detail", path: "/cases/ADV-1" }, { name: "settings", path: "/settings" }] };
+  const files = ["cases.desktop.dark.png", "cases.desktop.dark.aria.txt", "case-detail.phone.light.png", "settings.desktop.dark.png", "settings.desktop.dark.aria.txt", "metrics.json", ".visual-kit"];
+  for (const f of files) writeFileSync(path.join(dir, f), "x");
+  assert.throws(() => narrow({ cfg, dir, routes: ["nope"] }), /no scene matches/);
+  assert.equal(readdirSync(dir).length, files.length, "nothing is deleted on an error");
+  assert.deepEqual(narrow({ cfg, dir, routes: ["/cases/"] }), ["cases", "case-detail"]);
+  assert.deepEqual(readdirSync(dir).sort(), [".visual-kit", "case-detail.phone.light.png", "cases.desktop.dark.aria.txt", "cases.desktop.dark.png", "metrics.json"]);
+  rmSync(dir, { recursive: true });
 });

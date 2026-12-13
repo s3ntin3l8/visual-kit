@@ -7,6 +7,16 @@ echo "$*" >>"$STUB_LOG"
 case " $* " in
   *" env --config "*)
     printf "DEMO_START='%secho DEMO_READY; exec sleep 60'\nDEMO_URL='http://127.0.0.1:1'\nDEMO_READY='DEMO_READY'\nDEMO_TIMEOUT='5'\nBASE_DEPS='%s'\nCACHE_KEY_FILES='%s'\nBASE_HARNESS='%s'\n" "${STUB_DEMO_PREFIX-}" "${STUB_BASE_DEPS-}" "$STUB_KEY_FILES" "${STUB_BASE_HARNESS-}" ;;
+  # `narrow`, and `compare` with STUB_REAL_COMPARE=1, run the real CLI: the launcher's cwd is the repo, /out is the mount.
+  *" narrow --config "* | *" compare --base /out/base "*)
+    case "$*" in *" compare "*) [ -n "${STUB_REAL_COMPARE-}" ] || exit 0 ;; esac
+    host_out=$(printf '%s\n' "$@" | sed -n 's#^\(.*\):/out$#\1#p')
+    args=() seen=
+    for a in "$@"; do
+      [ -z "$seen" ] || args+=("${a/#\/out\//$host_out/}")
+      [ "$a" != stub ] || seen=1
+    done
+    exec node "$STUB_CLI" "${args[@]}" ;;
   *" compare "*"--fail-on-unstable"*) exit "${STUB_UNSTABLE_RC:-0}" ;; # STUB_UNSTABLE_RC=4 plays a nondeterministic capture
   # STUB_IMAGE_CONTENT plays the image's layers and config, STUB_IMAGE_ID its id (a rebuild changes only the id).
   # The launcher no longer asks for `{{.Id}}`: this arm is reached only if it is changed back to keying on the id, and
@@ -19,7 +29,13 @@ case " $* " in
     if [ -n "${STUB_WRITE_PNG-}" ]; then
       host_out=$(printf '%s\n' "$@" | sed -n 's#^\(.*\):/out$#\1#p')
       sub=$(printf '%s\n' "$@" | sed -n 's#^/out/\(.*\)$#\1#p' | head -1)
-      [ -n "$host_out" ] && [ -n "$sub" ] && mkdir -p "$host_out/$sub" && echo png >"$host_out/$sub/a.png"
+      # STUB_SHOTS="x.png y.png" names them; STUB_PNG is the file each is a copy of.
+      if [ -n "$host_out" ] && [ -n "$sub" ]; then
+        mkdir -p "$host_out/$sub"
+        for shot in ${STUB_SHOTS:-a.png}; do
+          if [ -n "${STUB_PNG-}" ]; then cp "$STUB_PNG" "$host_out/$sub/$shot"; else echo png >"$host_out/$sub/$shot"; fi
+        done
+      fi
     fi
     if [ -n "${STUB_HOSTCALL-}" ]; then
       dir=$(printf '%s\n' "$@" | sed -n 's#^\(.*\):/hostcall$#\1#p')
