@@ -5,6 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, test } from "node:test";
+import { PNG } from "pngjs";
 
 const RUN = path.resolve("host/run.sh");
 const tmp = realpathSync(mkdtempSync(path.join(tmpdir(), "vk-launcher-")));
@@ -195,6 +196,151 @@ describe("launcher: a check of the merge base itself", { timeout: 60_000 }, () =
     const res = run(r, ["check", "--base", "main"], { env: env(r, { STUB_FAIL_CAPTURE: "shots" }) });
     assert.doesNotMatch(res.out, /its base render is the head/, res.out);
     assert.equal(captures(r), 2, log(r));
+  });
+});
+
+describe("launcher: a narrowed check and a full cached base", { timeout: 60_000 }, () => {
+  const NAMES = ["home", "cases", "case-detail", "settings"];
+  const SHOTS = NAMES.map((n) => `${n}.desktop.dark.png`).join(" ");
+  const png = path.join(tmp, "shot.png");
+  writeFileSync(png, PNG.sync.write(new PNG({ width: 2, height: 2 })));
+  const config = JSON.stringify({
+    demo: { start: "true", url: "http://127.0.0.1:1" },
+    scenes: [
+      { name: "home", path: "/" },
+      { name: "cases", path: "/cases" },
+      { name: "case-detail", path: "/cases/ADV-1" },
+      { name: "settings", path: "/settings" },
+    ],
+  });
+  const git = (r, ...a) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd: r.dir, encoding: "utf8" });
+  const commit = (r, file) => {
+    writeFileSync(path.join(r.dir, file), "x\n");
+    git(r, "add", file);
+    git(r, "commit", "-qm", file);
+  };
+  const setup = (name) => {
+    const r = repo(name);
+    writeFileSync(path.join(r.dir, "visual/scenes.json"), config);
+    writeFileSync(path.join(r.dir, ".gitignore"), "bin/\ndocker.log*\ncache/\nvisual/.out/\n");
+    git(r, "add", "-A");
+    git(r, "commit", "-qm", "scenes");
+    return r;
+  };
+  const env = (r, extra = {}) => ({ XDG_CACHE_HOME: path.join(r.dir, "cache"), STUB_WRITE_PNG: "1", STUB_PNG: png, STUB_SHOTS: SHOTS, STUB_CLI: path.resolve("bin/visual-kit.mjs"), STUB_REAL_COMPARE: "1", ...extra });
+  const fileFull = (r) => {
+    const res = run(r, ["check", "--base", "main"], { env: env(r, { CACHE_HEAD: "1" }) });
+    assert.equal(res.status, 0, res.out);
+    writeFileSync(r.log, "");
+  };
+  const narrowed = (r, routes, { base = "main", args = [], extra = {} } = {}) => {
+    writeFileSync(r.log, "");
+    return run(r, ["check", "--base", base, "--routes", routes, ...args], { env: env(r, extra) });
+  };
+  const out = (r, ...p) => path.join(r.dir, "visual/.out/check", ...p);
+  const scenesIn = (r, dir) => readdirSync(out(r, dir)).filter((f) => f.endsWith(".png")).map((f) => f.split(".")[0]).sort();
+  const reported = (r) => JSON.parse(readFileSync(out(r, "report/summary.json"), "utf8"));
+  const captureCalls = (r) => dockerCalls(r).split("\n").filter(Boolean);
+  const entries = (r) => {
+    const root = path.join(r.dir, "cache/visual-kit");
+    return readdirSync(path.join(root, readdirSync(root)[0])).filter((f) => f !== "lock").sort();
+  };
+
+  const fullShots = (r, key) => {
+    const root = path.join(r.dir, "cache/visual-kit");
+    return readdirSync(path.join(root, readdirSync(root)[0], key, "shots")).filter((f) => f.endsWith(".png")).length;
+  };
+
+  test("a --routes list with no entry is a full check", () => {
+    const r = setup("narrow-comma");
+    const res = run(r, ["check", "--base", "main", "--routes", " , "], { env: env(r, { CACHE_HEAD: "1" }) });
+    assert.equal(res.status, 0, res.out);
+    assert.doesNotMatch(res.out, /narrows this render/);
+    assert.ok(existsSync(out(r, "cached-head")));
+  });
+
+  test("reuses the full render and compares only the selected scenes", () => {
+    const r = setup("narrow-pr");
+    fileFull(r);
+    commit(r, "app.txt"); // a pull request: the app changed, nothing the cache key sees did
+    // The head renders what the routes select, as the runner would.
+    const res = narrowed(r, "/cases,settings", { base: "HEAD~1", extra: { STUB_SHOTS: "cases.desktop.dark.png case-detail.desktop.dark.png settings.desktop.dark.png" } });
+    assert.equal(res.status, 0, res.out);
+    assert.match(res.out, /^visual-kit: reusing the cached base \([0-9a-f]+\)$/m, res.out);
+    assert.equal(captureCalls(r).length, 1, log(r));
+    assert.match(captureCalls(r)[0], /--out \/out\/head /);
+    assert.deepEqual(scenesIn(r, "base"), ["case-detail", "cases", "settings"]);
+    const s = reported(r);
+    assert.deepEqual(s.entries.map((e) => e.scene).sort(), ["case-detail", "cases", "settings"]);
+    assert.deepEqual([s.same, s.removed, s.new], [3, 0, 0]);
+    assert.equal(fullShots(r, entries(r)[0]), NAMES.length, "the full entry is read, never cut down");
+  });
+
+  test("a selected scene the full render lacks is new", () => {
+    const r = setup("narrow-new");
+    const res1 = run(r, ["check", "--base", "main"], { env: env(r, { CACHE_HEAD: "1", STUB_SHOTS: "home.desktop.dark.png" }) });
+    assert.equal(res1.status, 0, res1.out);
+    commit(r, "app.txt");
+    const res = narrowed(r, "home,settings", { base: "HEAD~1", extra: { STUB_SHOTS: "home.desktop.dark.png settings.desktop.dark.png" } });
+    assert.equal(res.status, 0, res.out);
+    const s = reported(r);
+    assert.deepEqual(s.entries.map((e) => `${e.scene}:${e.result}`).sort(), ["home:same", "settings:new"]);
+  });
+
+  test("on the merge base itself the head is the selected part of the full render", () => {
+    const r = setup("narrow-same-tree");
+    fileFull(r);
+    const res = narrowed(r, "home", { extra: { CACHE_HEAD: "1" } });
+    assert.equal(res.status, 0, res.out);
+    assert.match(res.out, /its base render is the head/);
+    assert.equal(captureCalls(r).length, 0, log(r));
+    assert.deepEqual(scenesIn(r, "head"), ["home"]);
+    assert.match(res.out, /--routes narrows this render/);
+    assert.ok(!existsSync(out(r, "cached-head")), "a narrowed check files nothing");
+  });
+
+  test("a route that selects no scene fails instead of comparing nothing", () => {
+    const r = setup("narrow-typo");
+    fileFull(r);
+    const res = narrowed(r, "setings");
+    assert.notEqual(res.status, 0, res.out);
+    assert.match(res.out, /no scene matches/);
+  });
+
+  test("with no entry at all the base is captured for the selected routes", () => {
+    const r = setup("narrow-cold");
+    commit(r, "app.txt");
+    const res = narrowed(r, "home", { base: "HEAD~1", extra: { STUB_SHOTS: "home.desktop.dark.png" } });
+    assert.equal(res.status, 0, res.out);
+    assert.match(res.out, /capturing the base/);
+    assert.equal(captureCalls(r).length, 2, log(r));
+    for (const c of captureCalls(r)) assert.match(c, /--routes home/);
+    assert.doesNotMatch(log(r), / narrow /);
+  });
+
+  test("the entry of exactly these routes is preferred, and --fresh leaves the full render alone", () => {
+    const r = setup("narrow-exact");
+    fileFull(r);
+    const [full] = entries(r);
+    commit(r, "app.txt");
+    const one = { STUB_SHOTS: "home.desktop.dark.png" };
+    const fresh = narrowed(r, "home", { base: "HEAD~1", args: ["--fresh"], extra: one });
+    assert.match(fresh.out, /capturing the base/, fresh.out);
+    assert.equal(entries(r).length, 2, "filed under its own key");
+    assert.equal(fullShots(r, full), NAMES.length);
+    const again = narrowed(r, "home", { base: "HEAD~1", extra: one });
+    assert.match(again.out, /reusing the cached base/, again.out);
+    assert.doesNotMatch(log(r), / narrow /);
+  });
+
+  test("CACHE_HEAD with --routes says so and files nothing", () => {
+    const r = setup("narrow-cache-head");
+    commit(r, "app.txt");
+    const res = narrowed(r, "home", { base: "HEAD~1", extra: { CACHE_HEAD: "1", STUB_SHOTS: "home.desktop.dark.png" } });
+    assert.equal(res.status, 0, res.out);
+    assert.match(res.stderr, /CACHE_HEAD is set, but --routes narrows this render/);
+    assert.equal(entries(r).length, 1, "only the narrowed base");
+    assert.ok(!existsSync(out(r, "cached-head")));
   });
 });
 

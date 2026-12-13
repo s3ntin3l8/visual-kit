@@ -63,6 +63,9 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+# A list with no entry in it (",") narrows nothing: a full render, as the runner reads it.
+[ -n "${ROUTES//[[:space:],]/}" ] || ROUTES=""
+
 # Only check reads REPEAT (like HEALTH_GATE), so an unrelated REPEAT in the environment cannot break the other modes.
 [ "$MODE" = check ] || [ "$REPEAT_FLAG" = 0 ] || die "--repeat is for the check mode"
 if [ "$MODE" = check ]; then
@@ -300,14 +303,13 @@ case "$MODE" in
       done < <(git ls-files -z -co --exclude-standard -- ":(literal)$f")
     done
     set +f
-    # The cache entry for a render of <commit> with this working tree's harness: the base looks itself up by it, and
-    # CACHE_HEAD files a clean head render under its own commit (below).
+    # The cache entry for a render of <commit>, narrowed to <routes> (empty: every scene), with this working tree's
+    # harness: the base looks itself up by it, and CACHE_HEAD files a clean, full head render under its own commit (below).
     cache_key() {
-      printf '%s\n' "$1" "$IMAGE_KEY" "$ROUTES" "$(git hash-object "$CONFIG")" "$([ -f "$HOOKS" ] && git hash-object "$HOOKS")" "$([ -f "$HOST_HOOKS" ] && git hash-object "$HOST_HOOKS")" "${DEMO_NOW:-}" "$KEY_FILES" | sha256 | cut -c1-16
+      printf '%s\n' "$1" "$IMAGE_KEY" "$2" "$(git hash-object "$CONFIG")" "$([ -f "$HOOKS" ] && git hash-object "$HOOKS")" "$([ -f "$HOST_HOOKS" ] && git hash-object "$HOST_HOOKS")" "${DEMO_NOW:-}" "$KEY_FILES" | sha256 | cut -c1-16
     }
-    KEY=$(cache_key "$MERGE_BASE")
     CACHE_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/visual-kit/$(basename "$ROOT")-$(printf '%s' "$ROOT" | sha256 | cut -c1-8)"
-    CACHE="$CACHE_ROOT/$KEY"
+    CACHE="$CACHE_ROOT/$(cache_key "$MERGE_BASE" "$ROUTES")"
     mkdir -p "$CACHE_ROOT"
     # One check at a time per checkout: they share the cache, the worktree, the output and the demo port.
     if command -v flock >/dev/null; then
@@ -319,7 +321,14 @@ case "$MODE" in
     # A CACHE_HEAD filing killed mid-copy leaves `<key>.tmp`; nothing reads it, so drop any (under the lock above when
     # flock exists).
     rm -rf "$CACHE_ROOT"/*.tmp
-    if [ "$FRESH" = 1 ] || [ ! -d "$CACHE/shots" ]; then
+    # BASE_ENTRY is what the base is read from; a capture only ever writes $CACHE, the entry of these routes. A narrowed
+    # check without one of its own reads the full render of the same commit and harness, if there is one.
+    BASE_ENTRY=$CACHE NARROW=0
+    if [ "$FRESH" = 0 ] && [ -n "$ROUTES" ] && [ ! -d "$CACHE/shots" ]; then
+      FULL_CACHE="$CACHE_ROOT/$(cache_key "$MERGE_BASE" "")"
+      if [ -d "$FULL_CACHE/shots" ]; then BASE_ENTRY=$FULL_CACHE NARROW=1; fi
+    fi
+    if [ "$FRESH" = 1 ] || [ ! -d "$BASE_ENTRY/shots" ]; then
       echo "visual-kit: capturing the base ($(git rev-parse --short "$MERGE_BASE"), merge-base with $BASE_REF)"
       WORKTREE="$CACHE.wt"
       mkdir -p "$(dirname "$WORKTREE")"
@@ -364,14 +373,27 @@ case "$MODE" in
       git worktree remove --force "$WORKTREE"; WORKTREE=""
     else
       echo "visual-kit: reusing the cached base ($(git rev-parse --short "$MERGE_BASE"))"
+      [ "$NARROW" = 0 ] || echo "visual-kit: it is a full render; only the scenes of --routes are compared"
     fi
+    rm -rf "$OUT/base"
+    if [ -d "$BASE_ENTRY/shots" ]; then cp -R "$BASE_ENTRY/shots" "$OUT/base"; else mkdir -p "$OUT/base"; fi
+    # A full render holds more than was asked for: drop the other scenes' shots, or the report would call them removed.
+    # The image does it, as only it knows which scenes a route selects.
+    [ "$NARROW" = 0 ] || kit "$OUT" narrow --config "$CONFIG" --routes "$ROUTES" --dir /out/base
     rm -rf "$OUT/head" "$OUT/cached-head"
+    # CACHE_HEAD (below) files full renders only: a narrowed one must never stand in for a full one.
+    FILE_HEAD=0
+    if [ "${CACHE_HEAD:-0}" != 0 ]; then
+      if [ -z "$ROUTES" ]; then FILE_HEAD=1
+      else echo "visual-kit: CACHE_HEAD is set, but --routes narrows this render; only a full render is cached" >&2
+      fi
+    fi
     HEAD_RC=0
     # A check of the merge base itself (a push to the default branch, run to fill the base cache) would render the same
     # tree twice. When HEAD is the merge base, nothing is changed or untracked, every scene rendered on the base and no
     # --repeat asks for a second capture, the base render is the head render.
     SAME_TREE=0
-    if [ "$REPEAT" = 1 ] && [ -f "$CACHE/complete" ] && [ "$(git rev-parse HEAD)" = "$MERGE_BASE" ]; then
+    if [ "$REPEAT" = 1 ] && [ -f "$BASE_ENTRY/complete" ] && [ "$(git rev-parse HEAD)" = "$MERGE_BASE" ]; then
       # An unreadable status counts as changed: only a tree known to be clean may skip its own render.
       if ! STATUS=$(git status --porcelain); then
         echo "visual-kit: HEAD is the merge base, but git status failed; capturing the working tree anyway" >&2
@@ -383,9 +405,9 @@ case "$MODE" in
     fi
     if [ "$SAME_TREE" = 1 ]; then
       echo "visual-kit: the working tree is the merge base ($(git rev-parse --short "$MERGE_BASE")) with no changes; its base render is the head"
-      cp -R "$CACHE/shots" "$OUT/head"
+      cp -R "$OUT/base" "$OUT/head"
       # The head is the base entry, already filed under this commit's key: CACHE_HEAD's marker says so too.
-      if [ "${CACHE_HEAD:-0}" != 0 ]; then git rev-parse HEAD > "$OUT/cached-head"; fi
+      if [ "$FILE_HEAD" = 1 ]; then git rev-parse HEAD > "$OUT/cached-head"; fi
     else
       echo "visual-kit: capturing the working tree"
       start_demo "$ROOT"
@@ -403,8 +425,6 @@ case "$MODE" in
         stop_demo
       done
     fi
-    rm -rf "$OUT/base"
-    if [ -d "$CACHE/shots" ]; then cp -R "$CACHE/shots" "$OUT/base"; else mkdir -p "$OUT/base"; fi
     # Committed baselines (visual/baselines) are a second comparison for the scenes that have one (the merge base still
     # decides the verdict); the config lets the report tell whether they were rendered with today's viewport table.
     # The config also carries the pixel tolerance (maxDiffPixels, threshold), which compare resolves per scene.
@@ -421,14 +441,14 @@ case "$MODE" in
         [ "$DET_RC" = 0 ] || UNSTABLE=1
       done
     fi
-    # CACHE_HEAD=1 (any non-empty value but 0; `false` counts as set): file this render as the base for its own commit
-    # too, so a later check with the same cache key (same commit, image, routes, config, hooks, harness and DEMO_NOW:
-    # the next push to the default branch checked against its parent, or a pull request branching from this commit that
-    # leaves the harness alone) reuses it instead of rendering it again. Only a clean tree where every scene rendered and
-    # every --repeat capture agreed is that commit. Staged and moved into place, so a run killed mid-copy leaves no
-    # partial entry (a leftover `.tmp` is dropped at the next check). `$OUT/cached-head` (the commit) tells a caller the
-    # render is filed; a head that is the base render already is filed under that key, and gets the marker too.
-    if [ "${CACHE_HEAD:-0}" != 0 ] && [ "$SAME_TREE" = 0 ]; then
+    # CACHE_HEAD=1 (any non-empty value but 0; `false` counts as set), without --routes: file this render as the base for
+    # its own commit too, so a later check with the same cache key (same commit, image, config, hooks, harness and
+    # DEMO_NOW: the next push to the default branch checked against its parent, or a pull request branching from this
+    # commit that leaves the harness alone) reuses it instead of rendering it again. Only a clean tree where every scene
+    # rendered and every --repeat capture agreed is that commit. Staged and moved into place, so a run killed mid-copy
+    # leaves no partial entry (a leftover `.tmp` is dropped at the next check). `$OUT/cached-head` (the commit) tells a
+    # caller the render is filed; a head that is the base render already is filed under that key, and gets the marker too.
+    if [ "$FILE_HEAD" = 1 ] && [ "$SAME_TREE" = 0 ]; then
       WHY=""
       if [ "$HEAD_RC" != 0 ]; then WHY="a scene failed to render"
       elif [ "$REPEAT_RC" != 0 ]; then WHY="a scene failed to render on a --repeat capture"
@@ -439,7 +459,7 @@ case "$MODE" in
       fi
       if [ -z "$WHY" ]; then
         HEAD_SHA=$(git rev-parse HEAD)
-        HEAD_CACHE="$CACHE_ROOT/$(cache_key "$HEAD_SHA")"
+        HEAD_CACHE="$CACHE_ROOT/$(cache_key "$HEAD_SHA" "")"
         rm -rf "$HEAD_CACHE.tmp"
         mkdir -p "$HEAD_CACHE.tmp"
         cp -R "$OUT/head" "$HEAD_CACHE.tmp/shots"

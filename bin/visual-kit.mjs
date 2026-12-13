@@ -9,12 +9,14 @@ import { parseArgs } from "node:util";
 import { capture } from "../src/capture.mjs";
 import { DEFAULT_MAX_DIFF_PIXELS, DEFAULT_THRESHOLD, compare } from "../src/compare.mjs";
 import { hostEnv, loadConfig } from "../src/config.mjs";
+import { narrow } from "../src/narrow.mjs";
 import { PROFILES } from "../src/profiles.mjs";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const USAGE = `usage:
   visual-kit capture <${Object.keys(PROFILES).join("|")}> --config FILE --url URL --out DIR [--routes a,b] [--baseline-only]
   visual-kit compare --base DIR --head DIR --out DIR [--config FILE] [--baselines DIR] [--max-diff-pixels N] [--threshold T] [--fail-on-diff] [--fail-on-health] [--fail-on-unstable]
+  visual-kit narrow --config FILE --dir DIR --routes a,b   drop the other scenes' shots from a full check render
   visual-kit env --config FILE      shell assignments for the host launcher
   visual-kit host-files             tar of host/ on stdout (the launcher the Makefile extracts)
   visual-kit validate --config FILE
@@ -27,6 +29,7 @@ const options = {
   routes: { type: "string", default: "" },
   base: { type: "string" },
   head: { type: "string" },
+  dir: { type: "string" },
   baselines: { type: "string" },
   "baseline-only": { type: "boolean", default: false },
   "max-diff-pixels": { type: "string" },
@@ -40,6 +43,7 @@ async function main() {
   const { values, positionals } = parseArgs({ options, allowPositionals: true });
   const [command, arg] = positionals;
   const configPath = values.config ?? "visual/scenes.json";
+  const routes = values.routes.split(",").map((r) => r.trim()).filter(Boolean);
   switch (command) {
     case "version":
       console.log(JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")).version);
@@ -58,13 +62,17 @@ async function main() {
       if (!values.url || !values.out) throw new Error("capture needs --url and --out");
       const cfg = loadConfig(configPath);
       const hooksFile = path.join(path.dirname(configPath), "hooks.mjs");
-      const routes = values.routes.split(",").map((r) => r.trim()).filter(Boolean);
       const { files, failures } = await capture({ cfg, profile: arg, baseUrl: values.url, outDir: path.resolve(values.out), routes, hooksFile, onlyBaseline: values["baseline-only"] });
       console.log(`visual-kit: ${files.length} file(s) -> ${values.out}`);
       if (failures.length) {
         console.error(`visual-kit: ${failures.length} capture(s) failed:\n  - ${failures.join("\n  - ")}`);
         return 1;
       }
+      return 0;
+    }
+    case "narrow": {
+      if (!values.dir || !routes.length) throw new Error("narrow needs --dir and --routes");
+      narrow({ cfg: loadConfig(configPath), dir: path.resolve(values.dir), routes });
       return 0;
     }
     case "compare": {
