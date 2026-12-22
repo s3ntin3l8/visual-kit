@@ -15,6 +15,7 @@ Reproducible screenshots, loops and visual checks for web apps from one pinned D
 * **Determinism is the product.** Two runs on an unchanged tree must compare as 0 changed; the e2e suite asserts it. Anything that makes a shot depend on time, randomness or the host breaks that promise.
 * **Profiles and file names are a contract** (`src/profiles.mjs`, CONTRACT.md, personal-landing's `sync-assets` validation). Changing a size or a name is a breaking change for every consumer.
 * `scenes.json` stays declarative: no code in config, app-specific behaviour goes in the repo's `visual/hooks.mjs`.
+* **File size:** no tracked source file (tests included) may exceed 1200 code lines (blank and comment-only lines excluded). The shared [`filelength`](https://github.com/s3ntin3l8/filelength) tool enforces it as a ratchet in the `File length` CI job: files already over the limit are recorded in `.filelength-baseline.json` (currently none) and may only shrink, so new code goes in a sibling module. Config is `.filelength.json`. There is no pre-commit hook here (the repo does not use pre-commit); to check locally, run the `filelength` binary from a release.
 * Conventional Commits; squash-merge; the release comes from release-please and publishes `ghcr.io/s3ntin3l8/visual-kit`.
 
 ## Test

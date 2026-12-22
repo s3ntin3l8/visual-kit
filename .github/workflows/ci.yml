@@ -9,6 +9,13 @@ permissions:
   contents: read
 
 jobs:
+  # The file-size ratchet (s3ntin3l8/filelength): no source file over 1200 code lines.
+  file-length:
+    name: File length
+    uses: s3ntin3l8/.github/.github/workflows/file-length.yml@main
+    with:
+      version: v0.3.0
+
   unit:
     runs-on: ubuntu-latest
     steps:
