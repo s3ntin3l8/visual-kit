@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels the older run. Every other run gets its own group
+# (run_id), so runs on main are never cancelled or dropped while pending.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # The file-size ratchet (s3ntin3l8/filelength): no source file over 1200 code lines.
   file-length:
@@ -27,10 +33,14 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run lint
+      # A release pull request changes only versions, changelog and lockfiles; its code was
+      # tested by the push to main. The jobs below skip it on the same condition.
       - run: npm run test:unit
+        if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'github-actions[bot]' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'release-please--')) }}
 
   # The launcher's guards against a stub docker: no container needed, so it also runs where it must stay portable.
   launcher:
+    if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'github-actions[bot]' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'release-please--')) }}
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest]
@@ -47,6 +57,7 @@ jobs:
   # The screenshots only mean something in the pinned image: same Chromium, same fonts.
   # Keep the tag in step with package.json's playwright version and the Dockerfile.
   e2e:
+    if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'github-actions[bot]' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'release-please--')) }}
     runs-on: ubuntu-latest
     container:
       image: mcr.microsoft.com/playwright:v1.65.2-noble
@@ -58,6 +69,7 @@ jobs:
       - run: node --test test/e2e.test.mjs
 
   image:
+    if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'github-actions[bot]' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'release-please--')) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
