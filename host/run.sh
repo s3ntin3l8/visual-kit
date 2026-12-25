@@ -202,7 +202,10 @@ stop_hostcall() {
 }
 
 DEMO_PID="" DEMO_LOG=$(mktemp)
-start_demo() {
+# Starts the demo in <dir>. One that exits early or is not ready in time leaves the reason in DEMO_ERROR, prints the
+# log's tail and returns 1 (the caller stops it); anything else wrong is fatal.
+DEMO_ERROR=""
+try_demo() {
   local dir=$1
   DEMO_DIR=$dir
   : >"$DEMO_LOG"
@@ -214,11 +217,12 @@ start_demo() {
   DEMO_PID=$!
   local deadline=$((SECONDS + DEMO_TIMEOUT))
   until grep -Eq "$DEMO_READY" "$DEMO_LOG"; do
-    kill -0 "$DEMO_PID" 2>/dev/null || { tail -40 "$DEMO_LOG" >&2; die "the demo exited before it was ready"; }
-    [ "$SECONDS" -lt "$deadline" ] || { tail -40 "$DEMO_LOG" >&2; die "the demo was not ready after ${DEMO_TIMEOUT}s"; }
+    kill -0 "$DEMO_PID" 2>/dev/null || { tail -40 "$DEMO_LOG" >&2; DEMO_ERROR="the demo exited before it was ready"; return 1; }
+    [ "$SECONDS" -lt "$deadline" ] || { tail -40 "$DEMO_LOG" >&2; DEMO_ERROR="the demo was not ready after ${DEMO_TIMEOUT}s"; return 1; }
     sleep 1
   done
 }
+start_demo() { try_demo "$1" || die "$DEMO_ERROR"; }
 stop_demo() {
   [ -n "$DEMO_PID" ] || return 0
   kill -TERM -- "-$DEMO_PID" 2>/dev/null || true
@@ -227,6 +231,9 @@ stop_demo() {
   local i=0
   while kill -0 -- "-$DEMO_PID" 2>/dev/null && [ "$i" -lt 90 ]; do sleep 1; i=$((i + 1)); done
   kill -KILL -- "-$DEMO_PID" 2>/dev/null || true
+  # KILL is not instant: the next demo must not find this one still holding the port.
+  i=0
+  while kill -0 -- "-$DEMO_PID" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
   DEMO_PID=""
 }
 WORKTREE=""
@@ -328,6 +335,9 @@ case "$MODE" in
       FULL_CACHE="$CACHE_ROOT/$(cache_key "$MERGE_BASE" "")"
       if [ -d "$FULL_CACHE/shots" ]; then BASE_ENTRY=$FULL_CACHE NARROW=1; fi
     fi
+    # Why the merge base's demo did not start, when it did not: there is then nothing to compare with.
+    BASE_DOWN=""
+    rm -f "$OUT/base-log.txt"
     if [ "$FRESH" = 1 ] || [ ! -d "$BASE_ENTRY/shots" ]; then
       echo "visual-kit: capturing the base ($(git rev-parse --short "$MERGE_BASE"), merge-base with $BASE_REF)"
       WORKTREE="$CACHE.wt"
@@ -356,19 +366,28 @@ case "$MODE" in
         mkdir -p "$WORKTREE/$(dirname "$dep")"
         [ -e "$WORKTREE/$dep" ] || ln -s "$ROOT/$dep" "$WORKTREE/$dep"
       done
-      start_demo "$WORKTREE"
-      # Scenes are read from the working tree's config, so one that needs a selector the base does not have
-      # yet fails here. That is expected for new UI: it shows up as "new" in the report.
+      # A base that does not start leaves no cache entry, so the next check tries it again.
       rm -rf "$CACHE/shots" "$CACHE/complete"
-      # `complete` marks a base where every scene rendered: only such a base can stand in for the head (below).
-      if capture check "$CACHE/shots"; then touch "$CACHE/complete"
-      else echo "visual-kit: some scenes failed on the base; they will show as new" >&2; fi
-      stop_demo
-      # Only a base that rendered something is worth keeping: an empty one (broken demo, no scene matched)
-      # would be reused forever and make every shot look new.
-      if ! compgen -G "$CACHE/shots/*.png" >/dev/null; then
-        rm -rf "$CACHE/shots" "$CACHE/complete"
-        echo "visual-kit: the base rendered no shots; it is not cached and everything will show as new" >&2
+      # Only the start of this demo may fail: the default branch may be what the change under check repairs.
+      if try_demo "$WORKTREE"; then
+        # Scenes are read from the working tree's config, so one that needs a selector the base does not have
+        # yet fails here. That is expected for new UI: it shows up as "new" in the report.
+        # `complete` marks a base where every scene rendered: only such a base can stand in for the head (below).
+        if capture check "$CACHE/shots"; then touch "$CACHE/complete"
+        else echo "visual-kit: some scenes failed on the base; they will show as new" >&2; fi
+        stop_demo
+        # Only a base that rendered something is worth keeping: an empty one (broken demo, no scene matched)
+        # would be reused forever and make every shot look new.
+        if ! compgen -G "$CACHE/shots/*.png" >/dev/null; then
+          rm -rf "$CACHE/shots" "$CACHE/complete"
+          echo "visual-kit: the base rendered no shots; it is not cached and everything will show as new" >&2
+        fi
+      else
+        BASE_DOWN=$DEMO_ERROR
+        # The tail as printed above, capped in size for the report; compare takes the escape sequences out.
+        tail -40 "$DEMO_LOG" | tail -c 16384 >"$OUT/base-log.txt"
+        stop_demo
+        echo "visual-kit: the merge base does not start ($BASE_DOWN); there is no comparison, going on with the working tree" >&2
       fi
       git worktree remove --force "$WORKTREE"; WORKTREE=""
     else
@@ -376,7 +395,7 @@ case "$MODE" in
       [ "$NARROW" = 0 ] || echo "visual-kit: it is a full render; only the scenes of --routes are compared"
     fi
     rm -rf "$OUT/base"
-    if [ -d "$BASE_ENTRY/shots" ]; then cp -R "$BASE_ENTRY/shots" "$OUT/base"; else mkdir -p "$OUT/base"; fi
+    if [ -z "$BASE_DOWN" ] && [ -d "$BASE_ENTRY/shots" ]; then cp -R "$BASE_ENTRY/shots" "$OUT/base"; else mkdir -p "$OUT/base"; fi
     # A full render holds more than was asked for: drop the other scenes' shots, or the report would call them removed.
     # The image does it, as only it knows which scenes a route selects.
     [ "$NARROW" = 0 ] || kit "$OUT" narrow --config "$CONFIG" --routes "$ROUTES" --dir /out/base
@@ -432,6 +451,7 @@ case "$MODE" in
     if [ -d "$BASELINES" ]; then BASELINE_ARGS=(--baselines "/work/$BASELINES"); fi
     # HEALTH_GATE=1 (any non-empty value but 0) adds --fail-on-health: a new console error or serious/critical axe node exits 3.
     [ "${HEALTH_GATE:-0}" = 0 ] || BASELINE_ARGS+=(--fail-on-health)
+    [ -z "$BASE_DOWN" ] || BASELINE_ARGS+=(--no-base "$BASE_DOWN" --base-log /out/base-log.txt)
     COMPARE_RC=0; kit "$OUT" compare --base /out/base --head /out/head --out /out/report ${BASELINE_ARGS[@]+"${BASELINE_ARGS[@]}"} --config "$CONFIG" || COMPARE_RC=$?
     # Two captures of one tree must agree (same tolerance as the real compare); no baselines, no health: only pixels and presence.
     UNSTABLE=0

@@ -70,6 +70,8 @@ Only one check runs per checkout at a time (they share the base cache, the workt
 
 `CACHE_HEAD=1` (in the environment, like `HEALTH_GATE`; any non-empty value but `0` turns it on, `false` included) also files the head render as a base (a full render only: with `ROUTES` the launcher says so, files nothing and never writes `cached-head`, even where the commit's full render is already filed): under the cache key of HEAD's own commit, as if a later check had rendered it as its merge base. A later check reuses it when its key matches: the same commit, image, config, hooks, host hooks, `baseHarness` / `cacheKeyFiles` contents and `DEMO_NOW`. A push to the default branch checked against its parent (`BASE=HEAD~1`) then renders only its own commit and leaves its render for the next push and for pull requests branching from it that leave the harness alone (one that changes `scenes.json`, say, renders its base itself). Only a clean tree (nothing changed or untracked) where every scene rendered and every `--repeat` capture agreed is cached; otherwise the launcher says why and caches nothing. The entry is staged and moved into place, so an interrupted run leaves none (its leftover `.tmp` folder is dropped by the next check), and `visual/.out/check/cached-head` (the commit's SHA) tells a caller the commit's render is filed: written also when the head is the base render, which already is.
 
+**A merge base that does not start** does not fail the check, or a pull request that repairs the default branch could never pass it. When the demo of the merge base exits before it is ready or runs into `DEMO_TIMEOUT`, the launcher prints the log's tail, stops the demo's process group, removes the base worktree, caches nothing (the next check tries again) and renders the working tree. There is then **no comparison**: every shot is `new`, committed baselines do not stand in, the health verdict is ok with no entries (with `HEALTH_GATE=1` too), and `summary.md` and `index.html` start with "No comparison: the merge base does not start", the reason and the log's tail. The check exits 0 when the working tree rendered completely (`--repeat` still applies). This covers only the start of the base's demo in `check`: every other failure stays fatal, as do the start of the working tree's demo and of the demo in every other mode. A base that starts but fails some scenes is not this case.
+
 A check narrowed by `ROUTES` looks for its base in two places: the entry cached for exactly these routes, then the full render (no `ROUTES`) of the same merge base with the same image and harness, such as one filed with `CACHE_HEAD=1`. From a full render only the selected scenes' shots are taken, so the report and `summary.json` list those scenes and no others; a selected scene the full render lacks shows as new. With neither entry the base is captured for the selected routes only, and `--fresh` always captures it. The full render ran scenes that a narrowed head does not, so a scene whose pixels depend on which other scenes ran (steps that write to the demo) can differ between the two.
 
 ## Profiles
@@ -230,7 +232,7 @@ instead, and GitHub's image diff does the reviewing:
 changes an exit code by default. `compare --fail-on-health` adds a second, independent gate that exits **3**:
 
 - It trips when any compared shot (against the merge base, or the committed baseline standing in for it, and a
-  `new` shot against nothing) has a console error the base did not have, or an axe rule of impact `serious` or `critical` with more
+  `new` shot against nothing, unless the merge base does not start: then nothing is compared and it never trips) has a console error the base did not have, or an axe rule of impact `serious` or `critical` with more
   nodes than before. Pixel differences, fixed axe rules, minor/moderate axe rules and the other findings never trip it.
 - When both flags are given and both fail, the exit code is 2.
 - `summary.json` always carries `health`: `{ ok, console, axe, entries: [{ file, findings }] }`; `summary.md` and
@@ -321,6 +323,12 @@ right before the screenshot:
 
 `visual-baseline` (committed baselines) and the presentation and audit profiles write neither. A failure to read
 them never fails a shot; the shot just has none. Both repeat as exactly as the pixels.
+
+`summary.json` always carries `base`, which a workflow can read without parsing the report: `{ "available": true }`,
+or, when the merge base did not start, `{ "available": false, "reason": "<one line>", "log": "<tail>" }` (`log`: at
+most 40 lines and 8000 characters, without terminal escape sequences and other control characters; it is untrusted
+text). Entries then list what the shot itself shows as `health`. The launcher tells `compare` with
+`--no-base <reason>` and `--base-log <file>`.
 
 The report: `summary.json` keeps one entry per shot (`file`, `scene`, `vp`, `scheme`, `result`, `pixels`, and for a
 changed shot `region`, the bounding box of the differing pixels `{ x, y, width, height, share }` with `share` the
