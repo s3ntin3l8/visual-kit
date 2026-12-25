@@ -750,3 +750,90 @@ describe("launcher networking", { timeout: 60_000 }, () => {
     assert.match(res.out, /must be host or bridge/);
   });
 });
+
+describe("launcher: a merge base that does not start", { timeout: 60_000 }, () => {
+  const png = path.join(tmp, "nobase.png");
+  writeFileSync(png, PNG.sync.write(new PNG({ width: 2, height: 2 })));
+  const git = (r, ...a) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd: r.dir, encoding: "utf8" });
+  const setup = (name) => {
+    const r = repo(name);
+    writeFileSync(path.join(r.dir, "visual/scenes.json"), JSON.stringify({ demo: { start: "true", url: "http://127.0.0.1:1" }, scenes: [{ name: "a", path: "/" }] }));
+    writeFileSync(path.join(r.dir, ".gitignore"), "bin/\ndocker.log*\ncache/\nvisual/.out/\n");
+    git(r, "add", "-A");
+    git(r, "commit", "-qm", "scenes");
+    return r;
+  };
+  // The stub's demo runs this first; the base's runs in the `<key>.wt` worktree, the working tree's in the repo.
+  const check = (r, demo, extra = {}) =>
+    run(r, ["check", "--base", "main"], {
+      env: { XDG_CACHE_HOME: path.join(r.dir, "cache"), STUB_WRITE_PNG: "1", STUB_PNG: png, STUB_CLI: path.resolve("bin/visual-kit.mjs"), STUB_REAL_COMPARE: "1", STUB_DEMO_PREFIX: demo, ...extra },
+    });
+  const onBase = (cmd) => `case $PWD in *.wt) ${cmd};; esac; `;
+  const BROKEN = onBase("echo BASE_IS_BROKEN; exit 1");
+  const summary = (r) => JSON.parse(readFileSync(path.join(r.dir, "visual/.out/check/report/summary.json"), "utf8"));
+  const cached = (r) => {
+    const root = path.join(r.dir, "cache/visual-kit");
+    const dir = path.join(root, readdirSync(root)[0]);
+    return readdirSync(dir).filter((f) => existsSync(path.join(dir, f, "shots")) || f.endsWith(".wt"));
+  };
+  const noBaseLeft = (r) => {
+    assert.equal(git(r, "worktree", "list").stdout.trim().split("\n").length, 1, "no base worktree");
+    assert.deepEqual(cached(r), [], "no cached base");
+  };
+
+  for (const gate of ["0", "1"]) {
+    test(`a base whose demo exits early: the working tree is rendered and reported (HEALTH_GATE=${gate})`, () => {
+      const r = setup(`nobase-exit-${gate}`);
+      const res = check(r, BROKEN, { HEALTH_GATE: gate });
+      assert.equal(res.status, 0, res.out);
+      assert.match(res.out, /BASE_IS_BROKEN/);
+      assert.match(res.out, /the merge base does not start \(the demo exited before it was ready\)/);
+      assert.equal(summary(r).base.available, false);
+      assert.equal(summary(r).base.reason, "the demo exited before it was ready");
+      assert.match(summary(r).base.log, /BASE_IS_BROKEN/);
+      assert.equal(summary(r).new, 1);
+      noBaseLeft(r);
+    });
+  }
+
+  test("a base that never becomes ready is stopped, with its children, before the working tree's demo starts", () => {
+    const r = setup("nobase-timeout");
+    const pid = path.join(r.dir, "bin/base.pid");
+    const seen = path.join(r.dir, "bin/seen");
+    // The base never prints the ready line and has a child, as a server would.
+    const demo = `case $PWD in *.wt) sleep 60 & echo $! >${pid}; wait;; *) if kill -0 $(cat ${pid}) 2>/dev/null; then echo alive; else echo gone; fi >${seen};; esac; `;
+    const res = check(r, demo);
+    assert.equal(res.status, 0, res.out);
+    assert.match(summary(r).base.reason, /not ready after 5s/);
+    assert.equal(readFileSync(seen, "utf8"), "gone\n");
+    noBaseLeft(r);
+  });
+
+  test("neither side starts: the check fails", () => {
+    const r = setup("nobase-both");
+    const res = check(r, "echo broken; exit 1; ");
+    assert.notEqual(res.status, 0, res.out);
+    assert.match(res.out, /capturing the working tree[^]*visual-kit: the demo exited before it was ready/);
+    noBaseLeft(r);
+  });
+
+  test("a base that starts and a working tree that does not: the check fails", () => {
+    const r = setup("nobase-head");
+    // A tree that differs from the merge base, so its own demo has to start.
+    writeFileSync(path.join(r.dir, "app.txt"), "changed\n");
+    const res = check(r, "case $PWD in *.wt) ;; *) exit 1;; esac; ");
+    assert.notEqual(res.status, 0, res.out);
+    assert.match(res.out, /the demo exited before it was ready/);
+    assert.doesNotMatch(res.out, /the merge base does not start/);
+  });
+
+  test("the next check tries the base again", () => {
+    const r = setup("nobase-retry");
+    assert.equal(check(r, BROKEN).status, 0);
+    const res = check(r, "");
+    assert.equal(res.status, 0, res.out);
+    assert.match(res.out, /capturing the base/);
+    assert.deepEqual(summary(r).base, { available: true });
+    assert.ok(!existsSync(path.join(r.dir, "visual/.out/check/base-log.txt")), "no stale log");
+  });
+});
