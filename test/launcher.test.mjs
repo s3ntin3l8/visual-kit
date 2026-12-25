@@ -827,6 +827,29 @@ describe("launcher: a merge base that does not start", { timeout: 60_000 }, () =
     assert.doesNotMatch(res.out, /the merge base does not start/);
   });
 
+  test("CACHE_HEAD=1 still files the working tree's render, so later checks have a base again", () => {
+    const r = setup("nobase-cache-head");
+    // A commit on top of main, so the head's cache entry is not the merge base's.
+    git(r, "checkout", "-qb", "repair");
+    writeFileSync(path.join(r.dir, "app.txt"), "repaired\n");
+    git(r, "add", "-A");
+    git(r, "commit", "-qm", "repair");
+    const res = check(r, BROKEN, { CACHE_HEAD: "1" });
+    assert.equal(res.status, 0, res.out);
+    const sha = git(r, "rev-parse", "HEAD").stdout.trim();
+    assert.equal(readFileSync(path.join(r.dir, "visual/.out/check/cached-head"), "utf8").trim(), sha);
+    const [entry, ...others] = cached(r);
+    assert.deepEqual(others, [], "only the head is cached");
+    const root = path.join(r.dir, "cache/visual-kit");
+    assert.ok(existsSync(path.join(root, readdirSync(root)[0], entry, "complete")));
+    // Once main is that commit, the entry is found under its key.
+    git(r, "branch", "-f", "main", "HEAD");
+    const next = check(r, BROKEN);
+    assert.equal(next.status, 0, next.out);
+    assert.match(next.out, /reusing the cached base/);
+    assert.deepEqual(summary(r).base, { available: true });
+  });
+
   test("the next check tries the base again", () => {
     const r = setup("nobase-retry");
     assert.equal(check(r, BROKEN).status, 0);
