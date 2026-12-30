@@ -1,7 +1,7 @@
 // The host launcher's guards, against a stub `docker`: no container, no browser, so it runs on any host (macOS CI too).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, test } from "node:test";
@@ -858,5 +858,152 @@ describe("launcher: a merge base that does not start", { timeout: 60_000 }, () =
     assert.match(res.out, /capturing the base/);
     assert.deepEqual(summary(r).base, { available: true });
     assert.ok(!existsSync(path.join(r.dir, "visual/.out/check/base-log.txt")), "no stale log");
+  });
+});
+
+describe("launcher: the base's dependencies", { timeout: 60_000 }, () => {
+  const git = (r, ...a) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd: r.dir, encoding: "utf8" });
+  // Two commits on main, a listed lockfile, and an ignored dependency folder that only the working tree has.
+  const setup = (name) => {
+    const r = repo(name);
+    writeFileSync(path.join(r.dir, ".gitignore"), "bin/\ndocker.log*\ncache/\nvisual/.out/\ndeps/\nseen.log\nran.log\n");
+    writeFileSync(path.join(r.dir, "lock.txt"), "one\n");
+    git(r, "add", "-A");
+    git(r, "commit", "-qm", "lock");
+    mkdirSync(path.join(r.dir, "deps"));
+    writeFileSync(path.join(r.dir, "deps/marker.txt"), "working-tree\n");
+    return r;
+  };
+  const seen = (r) => path.join(r.dir, "seen.log");
+  const ran = (r) => path.join(r.dir, "ran.log");
+  // Writes into the folder it runs in, as an installer would; through a link it would overwrite the working tree's.
+  const install = (r) => `echo ran >>${ran(r)}; mkdir -p deps && echo own >deps/marker.txt`;
+  const read = (file) => (existsSync(file) ? readFileSync(file, "utf8") : "");
+  const marker = (r) => read(path.join(r.dir, "visual/.out/check/base-deps"));
+  const reset = (r) => {
+    writeFileSync(seen(r), "");
+    writeFileSync(ran(r), "");
+  };
+  // `seen` gets one line per demo start: what the demo found in the dependency folder (the base's starts first).
+  const check = (r, { command = "", base = "main", env = {} } = {}) => {
+    reset(r);
+    return run(r, ["check", "--base", base], {
+      env: { XDG_CACHE_HOME: path.join(r.dir, "cache"), STUB_WRITE_PNG: "1", STUB_BASE_DEPS: "deps", STUB_KEY_FILES: "lock.txt extra.txt", STUB_DEMO_PREFIX: `cat deps/marker.txt >>${seen(r)}; `, STUB_BASE_DEPS_SETUP: command, ...env },
+    });
+  };
+  const change = (r, content = "two\n") => writeFileSync(path.join(r.dir, "lock.txt"), content);
+  const leftovers = (r) => readdirSync(path.join(r.dir, "cache/visual-kit"), { recursive: true }).filter((f) => /(shots|\.wt)$/.test(f));
+  const oneWorktree = (r) => assert.equal(git(r, "worktree", "list").stdout.trim().split("\n").length, 1, "no base worktree");
+
+  for (const withCommand of [false, true]) {
+    test(`the merge base's CACHE_HEAD render is reused after a listed file changes (baseDepsSetup ${withCommand ? "set" : "not set"})`, () => {
+      const r = setup(`deps-cache-head-${withCommand}`);
+      const command = withCommand ? install(r) : "";
+      assert.match(check(r, { command, base: "HEAD~1", env: { CACHE_HEAD: "1" } }).out, /cached this commit's render/);
+      change(r);
+      const res = check(r, { command });
+      assert.equal(res.status, 0, res.out);
+      assert.match(res.out, /reusing the cached base/);
+      assert.doesNotMatch(res.out, /warning/);
+      assert.equal(read(seen(r)), "working-tree\n", "only the head's demo starts");
+      assert.equal(read(ran(r)), "");
+      assert.equal(marker(r), "own\n");
+    });
+  }
+
+  test("a changed file and a command: the base installs its own dependencies, and is reused", () => {
+    const r = setup("deps-own");
+    change(r);
+    const res = check(r, { command: install(r) });
+    assert.equal(res.status, 0, res.out);
+    assert.equal(read(seen(r)), "own\nworking-tree\n", res.out);
+    assert.equal(read(path.join(r.dir, "deps/marker.txt")), "working-tree\n", "the working tree's folder is untouched");
+    assert.equal(marker(r), "own\n");
+    oneWorktree(r);
+    const next = check(r, { command: install(r) });
+    assert.match(next.out, /reusing the cached base/, next.out);
+    assert.equal(read(ran(r)), "");
+    assert.equal(marker(r), "own\n");
+  });
+
+  test("a changed file and no command: a warning, the working tree's dependencies, never the own key", () => {
+    const r = setup("deps-warn");
+    change(r);
+    const warning = /warning: lock\.txt changed .* both sides use the working tree's dependencies.*not shown/;
+    const res = check(r);
+    assert.equal(res.status, 0, res.out);
+    assert.match(res.stderr, warning);
+    assert.equal(read(seen(r)), "working-tree\nworking-tree\n");
+    assert.equal(marker(r), "working-tree\n");
+    const again = check(r);
+    assert.match(again.out, /reusing the cached base/);
+    assert.match(again.stderr, warning, "also for a cached base");
+    assert.equal(marker(r), "working-tree\n");
+    change(r, "one\n");
+    const reverted = check(r);
+    assert.match(reverted.out, /capturing the base/, reverted.out);
+    assert.doesNotMatch(reverted.out, /warning/);
+    assert.equal(marker(r), "own\n");
+  });
+
+  test("with a command, a base filed under the working-tree key is not used", () => {
+    const r = setup("deps-wt-entry");
+    change(r);
+    assert.equal(check(r).status, 0);
+    const res = check(r, { command: install(r) });
+    assert.match(res.out, /capturing the base/, res.out);
+    assert.equal(read(ran(r)), "ran\n");
+    assert.equal(marker(r), "own\n");
+  });
+
+  test("no changed file: the command does not run and the folders are linked", () => {
+    const r = setup("deps-unchanged");
+    const res = check(r, { command: install(r) });
+    assert.equal(res.status, 0, res.out);
+    assert.equal(read(ran(r)), "");
+    assert.equal(read(seen(r)).split("\n")[0], "working-tree");
+    assert.doesNotMatch(res.out, /warning/);
+    assert.equal(marker(r), "own\n");
+  });
+
+  test("a listed file that exists on one side only counts as changed", () => {
+    const added = setup("deps-added");
+    writeFileSync(path.join(added.dir, "extra.txt"), "new\n");
+    assert.match(check(added).stderr, /warning: extra\.txt changed/);
+    const removed = setup("deps-removed");
+    unlinkSync(path.join(removed.dir, "lock.txt"));
+    assert.match(check(removed).stderr, /warning: lock\.txt changed/);
+  });
+
+  test("a listed file that baseHarness covers is never a changed file", () => {
+    const r = setup("deps-harness");
+    change(r);
+    const res = check(r, { command: install(r), env: { STUB_BASE_HARNESS: "lock.txt" } });
+    assert.equal(res.status, 0, res.out);
+    assert.equal(read(ran(r)), "");
+  });
+
+  test("a failing command stops the check and caches no base", () => {
+    const r = setup("deps-fail");
+    change(r);
+    for (let i = 0; i < 2; i++) {
+      const res = check(r, { command: "echo install-broke; exit 7" });
+      assert.notEqual(res.status, 0, res.out);
+      assert.match(res.out, /install-broke[^]*baseDepsSetup failed \(exit 7/);
+      assert.doesNotMatch(res.out, /reusing the cached base/);
+      assert.equal(read(seen(r)), "", "no demo starts");
+      assert.equal(marker(r), "");
+      assert.deepEqual(leftovers(r), []);
+      oneWorktree(r);
+    }
+  });
+
+  test("a check interrupted while the command runs stops it and removes the base worktree", () => {
+    const r = setup("deps-interrupted");
+    change(r);
+    const res = check(r, { command: "kill -TERM $PPID; sleep 50" });
+    assert.equal(res.status, 130, res.out);
+    assert.deepEqual(leftovers(r), []);
+    oneWorktree(r);
   });
 });
