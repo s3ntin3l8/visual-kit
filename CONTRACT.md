@@ -106,6 +106,7 @@ Validated against [`schema/scenes.schema.json`](schema/scenes.schema.json) (`vis
   "demo": { "start": "make demo", "url": "http://127.0.0.1:3985", "readyOutput": "DEMO_READY",
             "startTimeoutSec": 300, "env": { "DEMO_NOW": "2026-10-01T09:00:00Z" } },
   "baseDeps": [".venv", "frontend/node_modules"],   // symlinked into the base worktree of a check
+  "baseDepsSetup": "bash .github/visual-setup.sh",                    // installs the base's own instead, when those files changed
   "cacheKeyFiles": ["requirements.txt", "frontend/package-lock.json"], // what baseDeps were built from
   "baseHarness": ["scripts/demo"],                                     // rendered from the head on both sides
   "clock": "2026-10-01T09:00:00Z",                  // fixed browser time; pair with DEMO_NOW
@@ -144,13 +145,36 @@ Validated against [`schema/scenes.schema.json`](schema/scenes.schema.json) (`vis
   about that much on a 4-core runner. Prove it first: `make visual-check REPEAT=2` with the new value must report no
   determinism failure (a scene that reads shared demo state another scene's steps change needs `serial`).
 - **`cacheKeyFiles`**: a check caches its base capture by merge base, image (its layers and config, so a fresh build of the same `FROM` still matches), routes (a narrowed check also reuses the full render's entry, keyed with none), `scenes.json`, `hooks.mjs`,
-  `host-hooks.sh` and `DEMO_NOW`. The base runs against the working tree's `baseDeps`, so a dependency change there can change
-  the base's rendering without touching any of those. List the lockfiles they were built from: their content
-  (as the working tree has it) joins the key, so editing one makes the next check recapture the base, and an
-  unrelated edit does not. Repo-relative paths with no spaces, glob characters or leading `-`. A listed path that
+  `host-hooks.sh` and `DEMO_NOW`. A dependency change can change the rendering without
+  touching any of those. List the lockfiles `baseDeps` were built from: their content joins the key (see **Which
+  dependencies the base gets** below), so editing one does not reuse a base rendered with other dependencies, and an
+  unrelated edit changes nothing. Repo-relative paths with no spaces, glob characters or leading `-`. A listed path that
   does not exist (or is not a regular file) contributes `absent`: that is what makes an optional lockfile safe,
   and why a typo'd path silently stops invalidating the base, so check the spelling. A listed file that cannot be
   read stops the run. (`--fresh` still forces a recapture.)
+- **Which dependencies the base gets.** A *changed file* is a `cacheKeyFiles` path whose content in the merge base
+  differs from the working tree's, one that exists on one side only included. A path that `baseHarness` also covers
+  is copied into the base from the working tree, so it is never a changed file. A base has two possible keys: its
+  **own key**, with the merge base's content of the listed files (`absent` where it has none), and the
+  **working-tree key**, with the working tree's. Without changed files they are the same. The own key is the one
+  `CACHE_HEAD=1` filed the merge base's render under. A check looks the base up under its own key first (the entry of
+  these routes, then the full render; `--fresh` skips it), and a hit is used as it is: nothing is installed. On a miss:
+  - **no changed files:** `baseDeps` are symlinked from the working tree into the base worktree;
+  - **changed files and `baseDepsSetup` set:** none of the `baseDeps` is linked. The command runs in the base
+    worktree (`bash -c`, after the `baseHarness` copy and before the demo starts) and the render is filed under the
+    own key; the working-tree key is neither read nor written. A command that fails stops the check, shows the end
+    of its output and caches nothing: unlike a base whose demo does not start, this is fatal. It must install into
+    the directory it runs in (an activated virtualenv or an absolute path would reach the working tree's folders);
+  - **changed files and no `baseDepsSetup`:** the links as above, looked up and filed under the working-tree key,
+    never the own one. A warning on stderr names the changed files and says that both sides use the working tree's
+    dependencies, so their visual effect is not shown (also when that base comes from the cache).
+
+  `visual/.out/check/base-deps` (next to `cached-head`) holds `own` when the base was rendered with its own
+  dependencies (also when there are no changed files) and `working-tree` otherwise, so a caller that saves the cache
+  knows under which key. A check without a base (the merge base does not start, or renders no shot) writes none.
+- **`baseDepsSetup`** (string): the command that installs the dependencies in the directory it runs in, e.g.
+  `bash .github/visual-setup.sh`. Default: none. The script comes from the merge base's tree unless `baseHarness`
+  covers it.
 - **`baseHarness`**: repo paths (files or folders) the base capture takes from the working tree instead of the
   merge base. A check renders the base from the merge base's worktree, demo harness included, so a PR that fixes the
   harness (a proxy bug, a rate limit, a seed) would be compared against the very bug it fixes. List the harness

@@ -82,6 +82,16 @@ test("config: host env is shell-quoted", () => {
   assert.match(hostEnv(cfg), /^CACHE_KEY_FILES=''$/m);
 });
 
+test("config: baseDepsSetup is shell-quoted, and empty when not set", () => {
+  const demo = { start: "x", url: "http://127.0.0.1:1" };
+  const command = `bash setup.sh 'a b' "$HOME"; echo it's done`;
+  const out = hostEnv({ demo, baseDepsSetup: command });
+  const res = spawnSync("sh", ["-c", `${out}\nprintf %s "$BASE_DEPS_SETUP"`], { encoding: "utf8" });
+  assert.equal(res.stdout, command, res.stderr);
+  assert.match(hostEnv({ demo }), /^BASE_DEPS_SETUP=''$/m);
+  assert.equal(loadConfig(config({ baseDepsSetup: command })).baseDepsSetup, command);
+});
+
 test("config: cacheKeyFiles are repo-relative paths without spaces", () => {
   assert.equal(loadConfig(config({ cacheKeyFiles: ["requirements.txt", "frontend/package-lock.json"] })).cacheKeyFiles.length, 2);
   for (const bad of ["/etc/passwd", "../x", "a/../../x", "has space.txt", "lock*.txt", "-lock.txt", "a?b", "a[b]"]) {

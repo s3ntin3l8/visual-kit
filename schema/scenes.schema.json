@@ -24,10 +24,14 @@
       "items": { "type": "string" },
       "description": "Untracked dependency folders symlinked into the base worktree of a visual check (e.g. .venv, frontend/node_modules)."
     },
+    "baseDepsSetup": {
+      "type": "string",
+      "description": "Shell command that installs the dependencies in the directory it runs in (e.g. `bash .github/visual-setup.sh`). When a cacheKeyFiles path differs from the merge base and the base is not cached, it runs in the base worktree instead of the baseDeps links."
+    },
     "cacheKeyFiles": {
       "type": "array",
       "items": { "type": "string", "pattern": "^(?![/-])(?!.*(^|/)\\.\\.(/|$))[^\\s*?\\[\\]]+$" },
-      "description": "Files of the repo (lockfiles, e.g. requirements.txt) whose content is part of the base capture's cache key: the base runs against the working tree's baseDeps, so a change to what they were built from must not reuse an old base. A path that is not a regular file counts as absent."
+      "description": "Files of the repo (lockfiles, e.g. requirements.txt) whose content is part of the base capture's cache key: they say what the dependencies were built from, so a change to one must not reuse a base rendered with other dependencies. A path that is not a regular file counts as absent."
     },
     "baseHarness": {
       "type": "array",

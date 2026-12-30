@@ -74,6 +74,7 @@ export function hostEnv(cfg) {
     `DEMO_READY=${q(cfg.demo.readyOutput ?? "DEMO_READY")}`,
     `DEMO_TIMEOUT=${q(cfg.demo.startTimeoutSec ?? 300)}`,
     `BASE_DEPS=${q((cfg.baseDeps ?? []).join(" "))}`,
+    `BASE_DEPS_SETUP=${q(cfg.baseDepsSetup ?? "")}`,
     `CACHE_KEY_FILES=${q((cfg.cacheKeyFiles ?? []).join(" "))}`,
     `BASE_HARNESS=${q((cfg.baseHarness ?? []).join(" "))}`,
   ];

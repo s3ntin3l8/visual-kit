@@ -6,7 +6,7 @@
 echo "$*" >>"$STUB_LOG"
 case " $* " in
   *" env --config "*)
-    printf "DEMO_START='%secho DEMO_READY; exec sleep 60'\nDEMO_URL='http://127.0.0.1:1'\nDEMO_READY='DEMO_READY'\nDEMO_TIMEOUT='5'\nBASE_DEPS='%s'\nCACHE_KEY_FILES='%s'\nBASE_HARNESS='%s'\n" "${STUB_DEMO_PREFIX-}" "${STUB_BASE_DEPS-}" "$STUB_KEY_FILES" "${STUB_BASE_HARNESS-}" ;;
+    printf "DEMO_START='%secho DEMO_READY; exec sleep 60'\nDEMO_URL='http://127.0.0.1:1'\nDEMO_READY='DEMO_READY'\nDEMO_TIMEOUT='5'\nBASE_DEPS='%s'\nBASE_DEPS_SETUP='%s'\nCACHE_KEY_FILES='%s'\nBASE_HARNESS='%s'\n" "${STUB_DEMO_PREFIX-}" "${STUB_BASE_DEPS-}" "${STUB_BASE_DEPS_SETUP-}" "$STUB_KEY_FILES" "${STUB_BASE_HARNESS-}" ;;
   # `narrow`, and `compare` with STUB_REAL_COMPARE=1, run the real CLI: the launcher's cwd is the repo, /out is the mount.
   *" narrow --config "* | *" compare --base /out/base "*)
     case "$*" in *" compare "*) [ -n "${STUB_REAL_COMPARE-}" ] || exit 0 ;; esac

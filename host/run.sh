@@ -115,8 +115,9 @@ kit() {
   docker run --rm --ipc=host "${net[@]}" --user "$(id -u):$(id -g)" -e HOME=/tmp -e "VISUAL_KIT_FORCE=$FORCE" "${mounts[@]}" ${KIT_EXTRA[@]+"${KIT_EXTRA[@]}"} -w /work "$IMAGE" "$@"
 }
 
-# DEMO_START DEMO_URL DEMO_READY DEMO_TIMEOUT BASE_DEPS CACHE_KEY_FILES BASE_HARNESS (+ the demo's exported env).
+# DEMO_START DEMO_URL DEMO_READY DEMO_TIMEOUT BASE_DEPS BASE_DEPS_SETUP CACHE_KEY_FILES BASE_HARNESS (+ the demo's exported env).
 # Assigned first: a failure inside `eval "$(…)"` would be swallowed.
+BASE_DEPS_SETUP="" # an older image does not emit it; never take it from the environment
 HOST_ENV=$(kit "" env --config "$CONFIG") || die "cannot read $CONFIG"
 eval "$HOST_ENV"
 
@@ -236,12 +237,26 @@ stop_demo() {
   while kill -0 -- "-$DEMO_PID" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
   DEMO_PID=""
 }
-WORKTREE=""
+WORKTREE="" SETUP_PID="" SETUP_LOG=""
+# Runs baseDepsSetup in <dir>. In its own process group and waited for, so an interrupted check stops it (and what it
+# started) at once; its output is kept back and only its end shown, when it fails.
+setup_base_deps() {
+  local dir=$1 rc=0
+  echo "visual-kit: installing the base's own dependencies (baseDepsSetup)"
+  SETUP_LOG=$(mktemp)
+  ( cd "$dir" && in_group bash -c "$BASE_DEPS_SETUP" ) </dev/null >"$SETUP_LOG" 2>&1 9>&- &
+  SETUP_PID=$!
+  wait "$SETUP_PID" || rc=$?
+  stop_group "$SETUP_PID"
+  SETUP_PID=""
+  [ "$rc" = 0 ] || { tail -40 "$SETUP_LOG" >&2; die "baseDepsSetup failed (exit $rc; the end of its output is above): $BASE_DEPS_SETUP"; }
+}
 cleanup() {
   stop_hostcall
+  [ -z "$SETUP_PID" ] || stop_group "$SETUP_PID"
   stop_demo
   [ -z "$WORKTREE" ] || git worktree remove --force "$WORKTREE" 2>/dev/null || true
-  rm -f "$DEMO_LOG"
+  rm -f "$DEMO_LOG" ${SETUP_LOG:+"$SETUP_LOG"}
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
@@ -287,18 +302,36 @@ case "$MODE" in
     check_out "${OUT:-visual/.out/check}"
     OUT=$(realpath_m "${OUT:-visual/.out/check}")
     claim_dir "$OUT"
+    # Says which dependencies the base was rendered with (below); none is left behind by a check that has no base.
+    rm -f "$OUT/base-deps"
     MERGE_BASE=$(git merge-base HEAD "$BASE_REF") || die "no merge base with $BASE_REF (git fetch origin?)"
     # What the image is, not which build of it: a repo's visual/Dockerfile is a one-line `FROM`, and every fresh
     # `docker build` of it gets a new image id (BuildKit's build metadata changes it) with the same layers and config.
     # Keyed on the id, a CI runner, which always builds fresh, would never find the base a previous run cached.
     IMAGE_KEY=$(docker image inspect --format '{{json .RootFS.Layers}}{{json .Config}}' "$IMAGE" | sha256) || die "cannot inspect $IMAGE"
     HOOKS="$(dirname "$CONFIG")/hooks.mjs"
-    # What the base was built from but the key would not otherwise see: the listed files, as the working tree has them.
-    KEY_FILES=""
+    # What the base was built from but the key would not otherwise see: the listed files. KEY_FILES has them as the
+    # working tree does, OWN_KEY_FILES as the merge base does (the key of a base rendered with its own dependencies, and
+    # the one CACHE_HEAD filed the merge base's render under). CHANGED names the files on which the two differ.
+    KEY_FILES="" OWN_KEY_FILES="" CHANGED=""
     set -f # the schema allows no glob characters; never expand one anyway
     for f in $CACHE_KEY_FILES; do
       if [ -f "$f" ]; then h=$(git hash-object -- "$f") || die "cannot hash $f (cacheKeyFiles)"; else h=absent; fi
+      # A path that baseHarness copies into the base is the working tree's on both sides (an ignored file is not copied).
+      covered=0
+      for harness in $BASE_HARNESS; do
+        case "${f#./}" in "$harness" | "$harness"/*) git check-ignore -q -- "$f" || covered=1 ;; esac
+      done
+      own=$h
+      if [ "$covered" = 0 ]; then
+        # Symlinks are followed, as `-f` and hash-object do in the working tree. Anything but a file counts as absent.
+        entry=$(printf '%s\n' "$MERGE_BASE:$f" | git cat-file --batch-check --follow-symlinks) || die "cannot read $f at the merge base (cacheKeyFiles)"
+        read -r oid type _ <<<"$entry"
+        if [ "$type" = blob ]; then own=$oid; else own=absent; fi
+      fi
       KEY_FILES="$KEY_FILES$f=$h "
+      OWN_KEY_FILES="$OWN_KEY_FILES$f=$own "
+      [ "$h" = "$own" ] || CHANGED="$CHANGED${CHANGED:+, }$f"
     done
     # baseHarness: the base is rendered with the working tree's copy of these paths, so what they hold is part of the key.
     # Tracked and untracked-but-not-ignored files, as the working tree has them.
@@ -307,16 +340,17 @@ case "$MODE" in
         [ -f "$file" ] || continue
         h=$(git hash-object -- "$file") || die "cannot hash $file (baseHarness)"
         KEY_FILES="$KEY_FILES$file=$h "
+        OWN_KEY_FILES="$OWN_KEY_FILES$file=$h "
       done < <(git ls-files -z -co --exclude-standard -- ":(literal)$f")
     done
     set +f
     # The cache entry for a render of <commit>, narrowed to <routes> (empty: every scene), with this working tree's
-    # harness: the base looks itself up by it, and CACHE_HEAD files a clean, full head render under its own commit (below).
+    # harness and <key files>: the base looks itself up by it, and CACHE_HEAD files a clean, full head render under its
+    # own commit (below).
     cache_key() {
-      printf '%s\n' "$1" "$IMAGE_KEY" "$2" "$(git hash-object "$CONFIG")" "$([ -f "$HOOKS" ] && git hash-object "$HOOKS")" "$([ -f "$HOST_HOOKS" ] && git hash-object "$HOST_HOOKS")" "${DEMO_NOW:-}" "$KEY_FILES" | sha256 | cut -c1-16
+      printf '%s\n' "$1" "$IMAGE_KEY" "$2" "$(git hash-object "$CONFIG")" "$([ -f "$HOOKS" ] && git hash-object "$HOOKS")" "$([ -f "$HOST_HOOKS" ] && git hash-object "$HOST_HOOKS")" "${DEMO_NOW:-}" "$3" | sha256 | cut -c1-16
     }
     CACHE_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/visual-kit/$(basename "$ROOT")-$(printf '%s' "$ROOT" | sha256 | cut -c1-8)"
-    CACHE="$CACHE_ROOT/$(cache_key "$MERGE_BASE" "$ROUTES")"
     mkdir -p "$CACHE_ROOT"
     # One check at a time per checkout: they share the cache, the worktree, the output and the demo port.
     if command -v flock >/dev/null; then
@@ -330,10 +364,23 @@ case "$MODE" in
     rm -rf "$CACHE_ROOT"/*.tmp
     # BASE_ENTRY is what the base is read from; a capture only ever writes $CACHE, the entry of these routes. A narrowed
     # check without one of its own reads the full render of the same commit and harness, if there is one.
-    BASE_ENTRY=$CACHE NARROW=0
-    if [ "$FRESH" = 0 ] && [ -n "$ROUTES" ] && [ ! -d "$CACHE/shots" ]; then
-      FULL_CACHE="$CACHE_ROOT/$(cache_key "$MERGE_BASE" "")"
-      if [ -d "$FULL_CACHE/shots" ]; then BASE_ENTRY=$FULL_CACHE NARROW=1; fi
+    find_base() {
+      local key_files=$1 full
+      CACHE="$CACHE_ROOT/$(cache_key "$MERGE_BASE" "$ROUTES" "$key_files")"
+      BASE_ENTRY=$CACHE NARROW=0
+      if [ "$FRESH" = 0 ] && [ -n "$ROUTES" ] && [ ! -d "$CACHE/shots" ]; then
+        full="$CACHE_ROOT/$(cache_key "$MERGE_BASE" "" "$key_files")"
+        if [ -d "$full/shots" ]; then BASE_ENTRY=$full NARROW=1; fi
+      fi
+    }
+    # The base under its own key first. Without it, and with no way to install the merge base's dependencies, the base
+    # is the working tree's: rendered with links into its folders, and looked up and filed under its key.
+    find_base "$OWN_KEY_FILES"
+    BASE_KIND=own
+    if [ -n "$CHANGED" ] && [ -z "$BASE_DEPS_SETUP" ] && { [ "$FRESH" = 1 ] || [ ! -d "$BASE_ENTRY/shots" ]; }; then
+      echo "visual-kit: warning: $CHANGED changed since the merge base and baseDepsSetup is not set: both sides use the working tree's dependencies, so the visual effect of that change is not shown" >&2
+      BASE_KIND=working-tree
+      find_base "$KEY_FILES"
     fi
     # Why the merge base's demo did not start, when it did not: there is then nothing to compare with.
     BASE_DOWN=""
@@ -361,11 +408,17 @@ case "$MODE" in
         [ "$n" -gt 0 ] || echo "visual-kit: baseHarness \"$f\" matches no file in the working tree; the base gets none of it (typo?)" >&2
       done
       set +f
-      for dep in $BASE_DEPS; do
-        [ -e "$ROOT/$dep" ] || continue
-        mkdir -p "$WORKTREE/$(dirname "$dep")"
-        [ -e "$WORKTREE/$dep" ] || ln -s "$ROOT/$dep" "$WORKTREE/$dep"
-      done
+      # With changed files and a command, the base installs its own dependencies and gets no link at all: the command
+      # must not be able to write into the working tree's folders.
+      if [ -n "$CHANGED" ] && [ -n "$BASE_DEPS_SETUP" ]; then
+        setup_base_deps "$WORKTREE"
+      else
+        for dep in $BASE_DEPS; do
+          [ -e "$ROOT/$dep" ] || continue
+          mkdir -p "$WORKTREE/$(dirname "$dep")"
+          [ -e "$WORKTREE/$dep" ] || ln -s "$ROOT/$dep" "$WORKTREE/$dep"
+        done
+      fi
       # A base that does not start leaves no cache entry, so the next check tries it again.
       rm -rf "$CACHE/shots" "$CACHE/complete"
       # Only the start of this demo may fail: the default branch may be what the change under check repairs.
@@ -394,6 +447,8 @@ case "$MODE" in
       echo "visual-kit: reusing the cached base ($(git rev-parse --short "$MERGE_BASE"))"
       [ "$NARROW" = 0 ] || echo "visual-kit: it is a full render; only the scenes of --routes are compared"
     fi
+    # For a caller that saves the cache (the shared CI workflow): which key this base belongs under.
+    if [ -z "$BASE_DOWN" ] && compgen -G "$BASE_ENTRY/shots/*.png" >/dev/null; then echo "$BASE_KIND" >"$OUT/base-deps"; fi
     rm -rf "$OUT/base"
     if [ -z "$BASE_DOWN" ] && [ -d "$BASE_ENTRY/shots" ]; then cp -R "$BASE_ENTRY/shots" "$OUT/base"; else mkdir -p "$OUT/base"; fi
     # A full render holds more than was asked for: drop the other scenes' shots, or the report would call them removed.
@@ -409,10 +464,11 @@ case "$MODE" in
     fi
     HEAD_RC=0
     # A check of the merge base itself (a push to the default branch, run to fill the base cache) would render the same
-    # tree twice. When HEAD is the merge base, nothing is changed or untracked, every scene rendered on the base and no
-    # --repeat asks for a second capture, the base render is the head render.
+    # tree twice. When HEAD is the merge base, nothing is changed or
+    # untracked, no listed file differs from it (an ignored one can), every scene rendered on the base and no --repeat
+    # asks for a second capture, the base render is the head render.
     SAME_TREE=0
-    if [ "$REPEAT" = 1 ] && [ -f "$BASE_ENTRY/complete" ] && [ "$(git rev-parse HEAD)" = "$MERGE_BASE" ]; then
+    if [ "$REPEAT" = 1 ] && [ -z "$CHANGED" ] && [ -f "$BASE_ENTRY/complete" ] && [ "$(git rev-parse HEAD)" = "$MERGE_BASE" ]; then
       # An unreadable status counts as changed: only a tree known to be clean may skip its own render.
       if ! STATUS=$(git status --porcelain); then
         echo "visual-kit: HEAD is the merge base, but git status failed; capturing the working tree anyway" >&2
@@ -479,7 +535,7 @@ case "$MODE" in
       fi
       if [ -z "$WHY" ]; then
         HEAD_SHA=$(git rev-parse HEAD)
-        HEAD_CACHE="$CACHE_ROOT/$(cache_key "$HEAD_SHA" "")"
+        HEAD_CACHE="$CACHE_ROOT/$(cache_key "$HEAD_SHA" "" "$KEY_FILES")"
         rm -rf "$HEAD_CACHE.tmp"
         mkdir -p "$HEAD_CACHE.tmp"
         cp -R "$OUT/head" "$HEAD_CACHE.tmp/shots"
