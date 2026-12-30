@@ -174,6 +174,13 @@ Validated against [`schema/scenes.schema.json`](schema/scenes.schema.json) (`vis
 - **`target`** shoots one element plus `padding` (default 24) at full device scale, instead of the page. This is
   how a landing tile gets a sharp feature shot instead of a crop of a full screenshot. `clip` is a fixed
   rectangle. They are mutually exclusive, and neither combines with `loop`.
+  Before the shot the target is scrolled to the centre of the viewport, inner scroll containers (an
+  `overflow: auto` main in a `100vh` shell) included, so the shot does not depend on where they were scrolled
+  before; when the target plus `padding` is taller than the viewport, the top of that padded box is aligned with
+  the top instead. The padded box is clamped to the document, which in an app that scrolls in an inner container
+  is only the viewport: `padding` (and the target) may be cut when the padded target is taller than the viewport,
+  and also where the container cannot scroll far enough to make room (the target sits at the start or end of its
+  content, or nearly fills a container smaller than the viewport).
 - **`emphasis`** dims everything but a `spotlight` element (an overlay over its box, so popovers and other
   positioned elements stay where they are), or injects `css`.
 - **`hooks.mjs`** may export `beforeScene({context, page, scene, variant, cfg})` (log in, dismiss a banner) and
