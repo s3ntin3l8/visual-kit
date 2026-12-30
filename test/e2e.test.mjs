@@ -175,6 +175,34 @@ describe("e2e", () => {
     assert.ok(px(spot, 200, 400)[0] < px(plain, 200, 400)[0], "outside the menu: dimmed");
   });
 
+  test("a target in an inner scroll container is shot the same wherever the container was scrolled", async () => {
+    const shot = async (id, at, extra = {}) => {
+      const out = path.join(work, `shell-${id}-${at}${extra.emphasis ? "-spot" : ""}`);
+      const scene = { name: "shell", path: `/shell.html?at=${at}`, viewports: ["desktop"], schemes: ["dark"], target: `#${id}`, padding: 24, ...extra };
+      const r = await capture({ cfg: { ...cfg, scenes: [scene] }, profile: "check", baseUrl: "http://127.0.0.1:4173", outDir: out, log() {} });
+      assert.deepEqual(r.failures, []);
+      return PNG.sync.read(readFileSync(path.join(out, "shell.desktop.dark.png")));
+    };
+    const viewportHeight = 900; // the check profile's desktop, @1x
+    // #fits keeps its full padding; #tall (taller than the viewport) keeps the top one and is cut at the bottom.
+    for (const [id, height] of [["fits", 600 + 2 * 24], ["tall", viewportHeight]]) {
+      for (const motion of ["reduce", "normal"]) {
+        const top = await shot(id, "top", { motion });
+        const bottom = await shot(id, "bottom", { motion });
+        assert.deepEqual([top.width, top.height], [300 + 2 * 24, height], `${id}, ${motion}, from the top`);
+        assert.deepEqual([bottom.width, bottom.height], [300 + 2 * 24, height], `${id}, ${motion}, from the bottom`);
+        assert.ok(top.data.equals(bottom.data), `${id}, ${motion}: same pixels`);
+      }
+    }
+    // The spotlight is placed after the scroll: the padding is dimmed, the target is not.
+    const plain = await shot("fits", "bottom");
+    const spot = await shot("fits", "bottom", { emphasis: { spotlight: "#fits" } });
+    const red = (p, x, y) => p.data[(y * p.width + x) * 4];
+    assert.equal(red(spot, 174, 30), red(plain, 174, 30), "top of the target: lit");
+    assert.equal(red(spot, 174, 618), red(plain, 174, 618), "bottom of the target: lit");
+    assert.ok(red(spot, 4, 4) < red(plain, 4, 4), "padding: dimmed");
+  });
+
   test("a failed presentation run leaves the previous output untouched", async () => {
     const out = path.join(work, "deliverable");
     const first = await capture({ cfg, profile: "landing", baseUrl: "http://127.0.0.1:4173", outDir: out, log() {} });

@@ -155,12 +155,34 @@ async function openScene({ context, cfg, scene, variant, hooks, baseUrl }) {
 }
 
 /**
+ * Scrolls `locator` to a position that does not depend on where the page or an inner scroll container was before:
+ * centred, or, when the element plus `margin` is taller than the viewport, with its top `margin` below the top.
+ */
+async function scrollToTarget(locator, margin) {
+  await locator.waitFor({ state: "visible" });
+  await locator.evaluate((el, margin) => {
+    const style = el.getAttribute("style");
+    const tall = el.getBoundingClientRect().height + 2 * margin > window.innerHeight;
+    // The page's own scroll-margin would move the element off centre.
+    el.style.setProperty("scroll-margin", tall ? `${margin}px 0 0` : "0", "important");
+    // "instant" overrides a CSS `scroll-behavior: smooth`.
+    el.scrollIntoView({ block: tall ? "start" : "center", inline: "center", behavior: "instant" });
+    if (style === null) el.removeAttribute("style");
+    else el.setAttribute("style", style);
+  }, margin);
+}
+
+/**
  * Takes the shot. With `facts`, also returns the shot's text and elements (shotfacts.mjs), read right before the
  * screenshot, once the page is in the state the shot shows.
  */
 async function shoot(page, scene, variant, fullPage, cfg, outFile, facts = false) {
   const css = emphasisCss(scene.emphasis);
   if (css) await page.addStyleTag({ content: css });
+  const target = scene.target ? page.locator(scene.target).first() : null;
+  const padding = scene.padding ?? 24;
+  // Before the spotlight, whose overlay is placed where the element is now and does not follow an inner container.
+  if (target) await scrollToTarget(target, padding);
   if (scene.emphasis?.spotlight) await spotlight(page, scene.emphasis.spotlight, scene.emphasis.dim ?? 0.55);
   const maskSelectors = [...(cfg.mask ?? []), ...(scene.mask ?? [])];
   const mask = maskSelectors.map((sel) => page.locator(sel));
@@ -170,16 +192,14 @@ async function shoot(page, scene, variant, fullPage, cfg, outFile, facts = false
   let frame = null;
   let full = true;
   let root = page.locator("body");
-  if (scene.target) {
-    const locator = page.locator(scene.target).first();
-    await locator.scrollIntoViewIfNeeded();
-    const box = await locator.boundingBox();
+  if (target) {
+    const box = await target.boundingBox();
     if (!box) throw new Error(`${scene.name}: target ${scene.target} is not visible`);
     const doc = await page.evaluate(() => ({ scrollX: scrollX, scrollY: scrollY, width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight }));
     // Document coordinates only apply together with fullPage.
-    frame = padRect(box, doc, scene.padding ?? 24);
+    frame = padRect(box, doc, padding);
     shot = { ...options, fullPage: true, clip: frame };
-    root = locator;
+    root = target;
   } else if (scene.clip) {
     frame = scene.clip;
     shot = { ...options, fullPage: true, clip: scene.clip };

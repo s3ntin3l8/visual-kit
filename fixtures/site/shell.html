@@ -1,0 +1,25 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shell</title>
+<style>
+  body { margin: 0; }
+  /* The document is exactly the viewport: only main scrolls, and smoothly unless the capture says otherwise. */
+  .shell { height: 100vh; overflow: hidden; }
+  main { height: 100%; overflow: auto; scroll-behavior: smooth; }
+  .box { width: 300px; margin-left: 40px; background: linear-gradient(#1a73e8, #e8431a); }
+</style>
+<div class="shell">
+  <main>
+    <div style="height: 290px"></div>
+    <div class="box" id="fits" style="height: 600px"></div>
+    <div style="height: 1200px"></div>
+    <div class="box" id="tall" style="height: 1100px"></div>
+    <div style="height: 1200px"></div>
+  </main>
+</div>
+<script>
+  // ?at=bottom: the container starts scrolled to its end.
+  const main = document.querySelector("main");
+  if (location.search === "?at=bottom") main.scrollTo({ top: main.scrollHeight, behavior: "instant" });
+</script>
