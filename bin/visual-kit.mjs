@@ -15,7 +15,7 @@ import { PROFILES } from "../src/profiles.mjs";
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const USAGE = `usage:
   visual-kit capture <${Object.keys(PROFILES).join("|")}> --config FILE --url URL --out DIR [--routes a,b] [--baseline-only]
-  visual-kit compare --base DIR --head DIR --out DIR [--config FILE] [--baselines DIR] [--max-diff-pixels N] [--threshold T] [--fail-on-diff] [--fail-on-health] [--fail-on-unstable]
+  visual-kit compare --base DIR --head DIR --out DIR [--config FILE] [--baselines DIR] [--max-diff-pixels N] [--threshold T] [--fail-on-diff] [--fail-on-health] [--fail-on-unstable] [--no-base REASON [--base-log FILE]]
   visual-kit narrow --config FILE --dir DIR --routes a,b   drop the other scenes' shots from a full check render
   visual-kit env --config FILE      shell assignments for the host launcher
   visual-kit host-files             tar of host/ on stdout (the launcher the Makefile extracts)
@@ -32,6 +32,8 @@ const options = {
   dir: { type: "string" },
   baselines: { type: "string" },
   "baseline-only": { type: "boolean", default: false },
+  "no-base": { type: "string" },
+  "base-log": { type: "string" },
   "max-diff-pixels": { type: "string" },
   threshold: { type: "string" },
   "fail-on-diff": { type: "boolean", default: false },
@@ -88,8 +90,10 @@ async function main() {
         threshold = Number(values.threshold);
         if (values.threshold.trim() === "" || !(threshold >= 0 && threshold <= 1)) throw new Error(`--threshold must be a number from 0 to 1, got "${values.threshold}"`);
       }
-      const s = compare({ baseDir: path.resolve(values.base), headDir: path.resolve(values.head), outDir: path.resolve(values.out), baselinesDir: values.baselines && path.resolve(values.baselines), cfg: values.config ? loadConfig(values.config) : undefined, maxDiffPixels, threshold });
-      console.log(`visual-kit: ${s.total} compared: ${s.changed} changed, ${s.new} new, ${s.removed} removed, ${s.same} identical`);
+      // The merge base's demo did not start: --base is not read, --base-log holds the tail of its log.
+      const noBase = values["no-base"] === undefined ? undefined : { reason: values["no-base"], log: values["base-log"] ? readFileSync(values["base-log"], "utf8") : "" };
+      const s = compare({ noBase, baseDir: path.resolve(values.base), headDir: path.resolve(values.head), outDir: path.resolve(values.out), baselinesDir: values.baselines && path.resolve(values.baselines), cfg: values.config ? loadConfig(values.config) : undefined, maxDiffPixels, threshold });
+      console.log(noBase ? `visual-kit: ${s.total} shot(s), none compared: the merge base does not start` : `visual-kit: ${s.total} compared: ${s.changed} changed, ${s.new} new, ${s.removed} removed, ${s.same} identical`);
       // With --fail-on-unstable, --base and --head are two captures of one tree: any shot that is not the same is
       // nondeterminism, not a change. Every gate reports; the exit code is the most specific one (4, then 2, then 3).
       let code = 0;

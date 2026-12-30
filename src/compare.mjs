@@ -1,5 +1,6 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import pixelmatch from "pixelmatch";
 import { PNG } from "pngjs";
 import { MARKER, guardReplace } from "./output.mjs";
@@ -125,6 +126,36 @@ function gateFindings(base = {}, head = {}) {
   return out;
 }
 
+/** What a shot shows on its own, for a run without a base: the same facts, without any "new" or "before". */
+function ownFindings(head = {}) {
+  const out = [];
+  if ((head.status ?? 200) >= 400) out.push(`HTTP ${head.status}`);
+  for (const v of head.axe ?? []) out.push(`axe \`${v.id}\` (${v.impact}): ${v.nodes} nodes`);
+  for (const line of head.console ?? []) out.push(`console error: ${codeSpan(line.slice(0, 160))}`);
+  if (head.overflow) out.push("horizontal overflow");
+  if (head.offscreen) out.push(`controls past the viewport edge: ${head.offscreen} (${(head.offscreenSample ?? []).map(codeSpan).join(", ")})`);
+  if (head.unnamed) out.push(`unnamed controls: ${head.unnamed}`);
+  return out;
+}
+
+const LOG_LINES = 40;
+const LOG_CHARS = 8000;
+
+/**
+ * The tail of a demo's log, which is untrusted text: without terminal escape sequences and other control characters
+ * (a lone carriage return starts a new line), capped in lines and in length.
+ */
+function logTail(raw) {
+  const clean = stripVTControlCharacters(String(raw))
+    .replace(/\r\n?/g, "\n")
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, "")
+    .replace(/\n+$/, "");
+  return clean.split("\n").slice(-LOG_LINES).join("\n").slice(-LOG_CHARS);
+}
+
+const NO_BASE_TITLE = "No comparison: the merge base does not start";
+
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 
 /**
@@ -143,21 +174,25 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&l
  * report, never a verdict. `cfg` (the repo's scenes.json) lets the viewport table take part in that comparison, and
  * groups the report's table by scene.
  *
+ * `noBase` ({ reason, log }) says the merge base's demo did not start: `baseDir` is not read, every shot is `new`,
+ * nothing is compared (committed baselines do not stand in) and the health verdict is ok, since nothing can count as
+ * new without a base. `summary.base` says which case it was.
+ *
  * Tolerance, most specific first: the `threshold` / `maxDiffPixels` arguments (the CLI flags), the shot's scene in `cfg`,
  * the top level of `cfg`, the defaults. An entry whose tolerance is not the default says which one applied.
  */
-export function compare({ baseDir, headDir, outDir, baselinesDir, cfg, threshold, maxDiffPixels }) {
+export function compare({ baseDir, headDir, outDir, baselinesDir, cfg, threshold, maxDiffPixels, noBase }) {
   if (baselinesDir && !existsSync(baselinesDir)) throw new Error(`baselines folder ${baselinesDir} does not exist`);
   guardReplace(outDir);
   rmSync(outDir, { recursive: true, force: true });
   for (const sub of ["base", "head", "diff", "baseline", "baseline-diff"]) mkdirSync(path.join(outDir, sub), { recursive: true });
   writeFileSync(path.join(outDir, MARKER), "visual-kit output: this folder is replaced wholesale on every run\n");
 
-  const baseFiles = pngs(baseDir);
+  const baseFiles = noBase ? [] : pngs(baseDir);
   const headFiles = pngs(headDir);
   const baselineFiles = new Set(baselinesDir ? pngs(baselinesDir) : []);
   const baselineMetrics = baselinesDir ? readMetrics(baselinesDir) : {};
-  const baseMetrics = readMetrics(baseDir);
+  const baseMetrics = noBase ? {} : readMetrics(baseDir);
   const headMetrics = readMetrics(headDir);
   const headElements = readElements(headDir);
   const entries = [];
@@ -184,6 +219,10 @@ export function compare({ baseDir, headDir, outDir, baselinesDir, cfg, threshold
     const inBase = baseFiles.includes(file) && !(baseMetrics[file]?.status >= 400 && !(headMetrics[file]?.status >= 400));
     const against = inBase ? "base" : hasBaseline ? "baseline" : null;
     const variant = variantOf.get(file) ?? parseFile(file);
+    if (noBase) {
+      entries.push({ file, ...variant, result: "new", pixels: 0, health: ownFindings(headMetrics[file]), gate: [] });
+      continue;
+    }
     if (!against) {
       // A new route is where a check matters most: its findings are the whole story, not a delta.
       entries.push({ file, ...variant, result: "new", pixels: 0, health: metricDelta({}, headMetrics[file]), gate: gateFindings({}, headMetrics[file]) });
@@ -262,7 +301,8 @@ export function compare({ baseDir, headDir, outDir, baselinesDir, cfg, threshold
   // Committed baselines the base branch had already left behind: not this change's doing.
   const behind = entries.filter((e) => e.baseline && e.against === "base" && e.result === "same" && e.baselineResult === "changed").map((e) => e.file);
   const baselines = baselinesDir ? { baselines: { stale: reasons.length > 0, reasons, unchecked, moved, behind } } : {};
-  const summary = { total: entries.length, changed: count("changed"), new: count("new"), removed: count("removed"), same: count("same"), health: verdict, ...baselines, entries };
+  const base = noBase ? { available: false, reason: String(noBase.reason).replace(/\s+/g, " ").trim().slice(0, 200), log: logTail(noBase.log ?? "") } : { available: true };
+  const summary = { base, total: entries.length, changed: count("changed"), new: count("new"), removed: count("removed"), same: count("same"), health: verdict, ...baselines, entries };
   writeFileSync(path.join(outDir, "summary.json"), `${JSON.stringify(summary, null, 2)}\n`);
   writeFileSync(path.join(outDir, "summary.md"), markdown(summary));
   writeFileSync(path.join(outDir, "index.html"), html(summary));
@@ -373,10 +413,19 @@ function markdown(s) {
   const lines = ["## Visual check", ""];
   const scenesOf = (es) => new Set(es.map((e) => e.scene)).size;
   const changed = s.entries.filter((e) => e.result === "changed");
-  lines.push(`${s.total} shots (${scenesOf(s.entries)} scenes) compared: **${s.changed} changed**${s.changed ? ` in ${scenesOf(changed)} scene(s)` : ""}, ${s.new} new, ${s.removed} removed, ${s.same} identical.`, "");
+  if (s.base.available) {
+    lines.push(`${s.total} shots (${scenesOf(s.entries)} scenes) compared: **${s.changed} changed**${s.changed ? ` in ${scenesOf(changed)} scene(s)` : ""}, ${s.new} new, ${s.removed} removed, ${s.same} identical.`, "");
+  } else {
+    lines.push(`> **${NO_BASE_TITLE}** (${s.base.reason}).`, "");
+    if (s.base.log) {
+      const f = fence(s.base.log);
+      lines.push(`${f}text`, s.base.log, f, "");
+    }
+    lines.push(`${s.total} shots (${scenesOf(s.entries)} scenes) rendered from the working tree, none compared.`, "");
+  }
   if (s.baselines?.unchecked?.length) lines.push(`> The committed baselines' ${s.baselines.unchecked.join(", ")} were not checked: \`compare\` ran without \`--config\`.`, "");
-  if (s.baselines?.stale) lines.push(`> **The committed baselines look stale:** ${s.baselines.reasons.join("; ")}. Verdicts below are against the merge base and are not affected; only the comparison with the committed files (the baseline column in the full report) may be, so regenerate them with \`make visual-baseline\`.`, "");
-  if (s.total > 0 && s.new === s.total) lines.push("> **Every shot is new: the base rendered nothing.** The comparison says nothing; look at the base capture above.", "");
+  if (s.baselines?.stale) lines.push(`> **The committed baselines look stale:** ${s.baselines.reasons.join("; ")}. ${s.base.available ? "Verdicts below are against the merge base and are not affected; only the comparison with the committed files (the baseline column in the full report) may be, so regenerate" : "Regenerate"} them with \`make visual-baseline\`.`, "");
+  if (s.base.available && s.total > 0 && s.new === s.total) lines.push("> **Every shot is new: the base rendered nothing.** The comparison says nothing; look at the base capture above.", "");
   if (!s.health.ok) lines.push(`> **Health gate: ${s.health.entries.length} shot(s) with new findings** (${s.health.console} new console error(s), ${s.health.axe} new or increased serious/critical axe rule(s)): ${s.health.entries.map((e) => `\`${e.file}\``).join(", ")}. \`--fail-on-health\` fails on these.`, "");
   const interesting = s.entries.filter((e) => e.result !== "same" || e.health.length);
   if (interesting.length) {
@@ -388,7 +437,7 @@ function markdown(s) {
     }
     lines.push("");
   } else {
-    lines.push("Nothing changed.", "");
+    lines.push(s.base.available ? "Nothing changed." : "No shots were rendered.", "");
   }
   lines.push(...textSection(s.entries));
   const behind = s.baselines?.behind ?? [];
@@ -421,9 +470,11 @@ ${e.text ? `<pre class="text">${diffLines(e.text).map((l) => `<span class="${l.s
 .row{display:flex;gap:12px;align-items:flex-start}figure{flex:1;margin:0;min-width:0}img{width:100%;border:1px solid #2a2f37}
 figcaption{color:#8a8f98;margin-bottom:4px}section{margin-bottom:40px}li{color:#e0b341}.stale{color:#e0b341}
 .where{color:#8a8f98}pre.text{background:#161a20;border:1px solid #2a2f37;padding:8px;overflow-x:auto}.add{color:#7ec699}.del{color:#e57373}</style>
-<h1>Visual check</h1><p>${s.total} shots: ${s.changed} changed, ${s.new} new, ${s.removed} removed, ${s.same} identical.</p>
+<h1>Visual check</h1>${s.base.available ? `<p>${s.total} shots: ${s.changed} changed, ${s.new} new, ${s.removed} removed, ${s.same} identical.</p>` : `<p class="stale"><b>${NO_BASE_TITLE}</b> (${esc(s.base.reason)}).</p>
+${s.base.log ? `<pre class="text">${esc(s.base.log)}</pre>` : ""}
+<p>${s.total} shots rendered from the working tree, none compared.</p>`}
 ${s.baselines?.unchecked?.length ? `<p class="stale">The committed baselines' ${esc(s.baselines.unchecked.join(", "))} were not checked: <code>compare</code> ran without <code>--config</code>.</p>` : ""}
 ${s.health.ok ? "" : `<p class="stale"><b>Health gate:</b> ${esc(s.health.entries.length)} shot(s) with new console errors or serious/critical axe nodes: ${esc(s.health.entries.map((e) => e.file).join(", "))}.</p>`}
-${s.baselines?.stale ? `<p class="stale"><b>The committed baselines look stale:</b> ${esc(s.baselines.reasons.join("; "))}. Verdicts below are against the merge base and are not affected; only the committed-baseline column may be, so regenerate them with <code>make visual-baseline</code>.</p>` : ""}
-${rows || "<p>Nothing changed.</p>"}`;
+${s.baselines?.stale ? `<p class="stale"><b>The committed baselines look stale:</b> ${esc(s.baselines.reasons.join("; "))}. ${s.base.available ? "Verdicts below are against the merge base and are not affected; only the committed-baseline column may be, so regenerate" : "Regenerate"} them with <code>make visual-baseline</code>.</p>` : ""}
+${rows || `<p>${s.base.available ? "Nothing changed." : "No shots were rendered."}</p>`}`;
 }

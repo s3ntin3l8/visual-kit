@@ -545,6 +545,7 @@ test("compare: the health verdict counts new console errors and serious axe node
   shot("head", [250, 250, 250, 255]);
   const pixelsOnly = run(m(), m(), "r1");
   assert.equal(pixelsOnly.changed, 1);
+  assert.deepEqual(pixelsOnly.base, { available: true });
   assert.deepEqual(pixelsOnly.health, { ok: true, console: 0, axe: 0, entries: [] });
   const consoleErr = run(m(), m({ console: ["403 forbidden"] }), "r2");
   assert.equal(consoleErr.health.ok, false);
@@ -557,6 +558,37 @@ test("compare: the health verdict counts new console errors and serious axe node
   assert.equal(run(axe("serious", 2), axe("serious", 2), "r6").health.ok, true, "unchanged is not new");
   assert.equal(run(axe("serious", 2), m(), "r7").health.ok, true, "a fixed rule never trips it");
   assert.equal(run(m({ console: ["old"] }), m({ console: ["old"] }), "r8").health.ok, true);
+});
+
+test("compare: without a base nothing is compared, nothing trips the health gate and the report says why", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "vk-nobase-"));
+  for (const side of ["head", "baselines"]) {
+    mkdirSync(path.join(dir, side));
+    writeFileSync(path.join(dir, side, "a.png"), PNG.sync.write(png(10, 10, [1, 1, 1, 255])));
+  }
+  const metrics = { "a.png": { status: 200, axe: [{ id: "color-contrast", impact: "serious", nodes: 2 }], console: ["boom"], overflow: false, unnamed: 0 } };
+  writeFileSync(path.join(dir, "head", "metrics.json"), JSON.stringify(metrics));
+  writeFileSync(path.join(dir, "log.txt"), "\u001b[31mERROR\u001b[0m: <img src=x> ```\r\n@someone\u0007\n");
+  const cli = path.join(import.meta.dirname, "..", "bin", "visual-kit.mjs");
+  const res = spawnSync("node", [cli, "compare", "--base", path.join(dir, "none"), "--head", path.join(dir, "head"), "--baselines", path.join(dir, "baselines"), "--out", path.join(dir, "r"), "--fail-on-health", "--fail-on-diff", "--no-base", "the demo exited\nbefore it was ready", "--base-log", path.join(dir, "log.txt")], { encoding: "utf8" });
+  assert.equal(res.status, 0, res.stderr);
+  const s = JSON.parse(readFileSync(path.join(dir, "r", "summary.json"), "utf8"));
+  assert.deepEqual(s.base, { available: false, reason: "the demo exited before it was ready", log: "ERROR: <img src=x> ```\n@someone" });
+  assert.deepEqual(s.health, { ok: true, console: 0, axe: 0, entries: [] });
+  assert.equal(s.new, 1);
+  assert.equal(s.entries[0].baseline, undefined, "the committed baseline does not stand in");
+  assert.deepEqual(s.entries[0].health, ["axe `color-contrast` (serious): 2 nodes", "console error: `boom`"]);
+  const md = readFileSync(path.join(dir, "r", "summary.md"), "utf8");
+  assert.match(md, /^## Visual check\n\n> \*\*No comparison: the merge base does not start\*\*/);
+  assert.match(md, /\n````text\nERROR: <img src=x> ```\n@someone\n````\n/);
+  assert.doesNotMatch(md, /Every shot is new|Nothing changed|identical/);
+  const page = readFileSync(path.join(dir, "r", "index.html"), "utf8");
+  assert.match(page, /No comparison: the merge base does not start/);
+  assert.match(page, /&lt;img src=x&gt;/);
+  assert.doesNotMatch(page, /<img src=x>|Nothing changed|identical/);
+  const empty = compare({ headDir: path.join(dir, "nothing"), outDir: path.join(dir, "r2"), noBase: { reason: "x", log: `${"y".repeat(20000)}\n` } });
+  assert.equal(empty.base.log.length, 8000);
+  assert.match(readFileSync(path.join(dir, "r2", "index.html"), "utf8"), /No shots were rendered/);
 });
 
 test("compare: maxDiffPixels / threshold come from the scene, then the top level, then the default; flags win", () => {
