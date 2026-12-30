@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.9.0](https://github.com/s3ntin3l8/visual-kit/compare/visual-kit-v0.8.0...visual-kit-v0.9.0) (2026-12-30)
+
+
+### Features
+
+* **check:** render the base with its own dependencies when a lockfile changes ([485ed0f](https://github.com/s3ntin3l8/visual-kit/commit/485ed0f388de7db794e0b06715b7ac25ef74c31d))
+
+
+### Bug Fixes
+
+* **capture:** keep a target's padding when the app scrolls in an inner container ([4420623](https://github.com/s3ntin3l8/visual-kit/commit/44206234e36c4ba7d65979e00c39317561b7a7ce)), refs [#56](https://github.com/s3ntin3l8/visual-kit/issues/56)
+* **check:** render the working tree when the merge base does not start ([ae36b82](https://github.com/s3ntin3l8/visual-kit/commit/ae36b827bfa01f75303985926c47620e8fa7c9c5))
+
 ## [0.8.0](https://github.com/s3ntin3l8/visual-kit/compare/visual-kit-v0.7.0...visual-kit-v0.8.0) (2026-12-13)
 
 
